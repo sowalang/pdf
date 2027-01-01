@@ -1,0 +1,51 @@
+desc Czytanie fontu TrueType i wycinanie z niego znaków użytych w pliku.
+
+type Face
+  desc Cały font. `glyphs` to numer glifu dla kodu znaku, a 0 to brak znaku.
+  name: String
+  units: Int(value >= 16 && value <= 16384)
+  ascent: Int
+  descent: Int
+  capitals: Int
+  box: List<Int>
+  glyphs: List<Int>
+  advances: List<Int>
+  bearings: List<Int>
+  starts: List<Int>
+  outlines: Bytes
+  base64: Bool
+  head: Bytes
+  hhea: Bytes
+  maxp: Bytes
+  hints: List<Hint>
+
+type Hint
+  desc Tabela z instrukcjami wyrównywania do pikseli, przepisywana bez zmian.
+  tag: String
+  data: Bytes
+
+type Ink
+  desc Font z samymi użytymi znakami. Glify mają nowe numery, a wymiary są w tysięcznych częściach rozmiaru pisma.
+  name: String
+  ascent: Int
+  descent: Int
+  capitals: Int
+  box: List<Int>
+  glyphs: List<Int>
+  codes: List<Int>
+  widths: List<Int>
+  hexes: List<String>
+  file: Bytes
+
+type Codes = NoCodes
+
+fn read_font(file: Bytes) -> Face | FontProblem
+  example read_font(to_bytes("to nie font")) == NotTrueType
+
+fn cut(face: Face, used: List<Int>) -> Ink
+  desc Wycina znaki o tych kodach. Znaku, którego w foncie nie ma, nie będzie też w `glyphs`.
+
+fn has_glyph(face: Face, code: Int(value >= 0)) -> Bool
+  desc Znak da się złożyć: jest w foncie i nie wymaga łączenia liter ani pisania od prawej.
+  example has_glyph(noto(false), 322)
+  example not has_glyph(noto(false), 128512)

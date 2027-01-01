@@ -1,0 +1,66 @@
+fn rows_of(text: String, room: Int(value >= 1)) -> List<String>
+  desc Wiersze tekstu złożonego fontem, w którym każdy znak ma szerokość 10.
+  codes = code_points(text)
+  var out = []
+  for row in wrapped(codes, even(), room)
+    var line = ""
+    var i = row.from
+    while i < row.to
+      line = line + char(at(codes, i))
+      i = i + 1
+    out = out + [line]
+  return out
+
+fn even() -> Ink
+  var glyphs = []
+  while len(glyphs) < 400
+    glyphs = glyphs + [1]
+  return Ink(name: "Równy", ascent: 800, descent: -200, capitals: 700, box: [0, 0, 10, 10], glyphs: glyphs, codes: [0, 65], widths: [0, 10], hexes: ["0000", "0001"], file: bytes([]))
+
+fn characters(text: String) -> List<Int>
+  example characters("") == []
+  example characters("a\nb") == [97, 10, 98]
+  example characters("a" + char(173) + char(8203) + "b") == [97, 98]
+  example characters("z" + char(775)) == [380]
+
+fn wrapped(codes: List<Int>, ink: Ink, room: Int(value >= 1)) -> List<Row>
+  example len(rows_of("", 100)) == 1
+  example rows_of("raz dwa trzy", 75) == ["raz dwa ", "trzy"]
+  example rows_of("raz\n\ndwa", 100) == ["raz", "", "dwa"]
+  example rows_of("abcdefgh", 30) == ["abc", "def", "gh"]
+  example rows_of("ab", 1) == ["a", "b"]
+  example rows_of("biało-czerwony", 80) == ["biało-", "czerwony"]
+
+test Znaki z tekstu
+  characters("aż€😀") == [97, 380, 8364, 128512]
+  characters("a\tb\r\nc") == [97, 32, 98, 10, 99]
+  characters("a" + char(8232) + "b" + char(8233) + char(65279)) == [97, 10, 98, 10]
+  characters("o" + char(769) + "O" + char(769)) == [243, 211]
+  characters("q" + char(769)) == [113, 769]
+  characters(char(769)) == [769]
+  characters("a" + char(768 + 112)) == [97, 880]
+
+fn joints(text: String) -> String
+  desc Tekst, w którym spacje niełamliwe są zamienione na `_`.
+  return join(split(text_of(code_points(text)), char(160)), "_")
+
+fn text_of(codes: List<Int>) -> String
+  return join(codes.map(code => char(code)), "")
+
+test Miejsca, w których wiersz się nie dzieli
+  joints("pies i kot w domu") == "pies i_kot w_domu"
+  joints("a to z kim") == "a_to z_kim"
+  joints("1 234 567 zł") == "1_234_567 zł"
+  joints("12 3456 7890") == "12 3456 7890"
+  joints("12 34") == "12 34"
+  joints("1 234a") == "1_234a"
+  joints("i  kot") == "i  kot"
+  joints("Ż nami") == "Ż_nami"
+
+test Łamanie wierszy
+  rows_of("raz dwa", 70) == ["raz dwa"]
+  rows_of("raz dwa", 69) == ["raz ", "dwa"]
+  rows_of("raz   dwa", 30) == ["raz   ", "dwa"]
+  rows_of("raz abcdefgh", 40) == ["raz ", "abcd", "efgh"]
+  rows_of("raz -5 dwa", 60) == ["raz -5 ", "dwa"]
+  rows_of("raz-dwa", 40) == ["raz-", "dwa"]

@@ -1,0 +1,72 @@
+fn slab(lines: Int, header: Int) -> Slab
+  desc Pas z wierszami po 10 jednostek.
+  var strips = []
+  while len(strips) < lines
+    i = len(strips) + 1
+    strips = strips + [Strip(top: i * 10 - 10, bottom: i * 10, base: i * 10 - 2, x: 0, width: 10, node: 1, look: Drawing(image: 0))]
+  return Slab(cells: [strips], height: lines * 10, gap: 0, solid: false, keep: false, header: header, rule: NoRule, bookmark: 0, title: "")
+
+fn cuts(slabs: List<Slab>, body: Int) -> String
+  desc Podział na strony, np. `0:0-20 1:0-10 | 1:10-30`. Powtórzony nagłówek ma na końcu `*`.
+  var pages = []
+  for pieces in paginated(slabs, body)
+    var page = []
+    for p in pieces
+      var mark = ""
+      if p.repeated
+        mark = "*"
+      page = page + [to_string(p.slab) + ":" + to_string(p.start) + "-" + to_string(p.stop) + mark]
+    pages = pages + [join(page, " ")]
+  return join(pages, " | ")
+
+fn paginated(slabs: List<Slab>, body: Int) -> List<List<Piece>>
+  example cuts([], 50) == ""
+  example cuts([slab(3, -1), slab(2, -1)], 50) == "0:0-30 1:0-20"
+  example cuts([slab(3, -1), slab(3, -1)], 50) == "0:0-30 | 1:0-30"
+  example cuts([slab(3, -1) with gap: 9], 30) == "0:0-30"
+
+test Długi akapit dzieli się między wierszami
+  cuts([slab(2, -1), slab(8, -1)], 50) == "0:0-20 1:0-30 | 1:30-80"
+  cuts([slab(12, -1)], 50) == "0:0-50 | 0:50-100 | 0:100-120"
+
+test Jeden wiersz akapitu nie zostaje sam na dole strony
+  cuts([slab(4, -1), slab(5, -1)], 50) == "0:0-40 | 1:0-50"
+
+test Nagłówek nie zostaje sam na dole strony
+  cuts([slab(3, -1), slab(1, -1) with keep: true, slab(2, -1)], 50) == "0:0-30 | 1:0-10 2:0-20"
+
+test Nagłówek tabeli powtarza się na następnej stronie, a wiersz zostaje cały
+  header = slab(1, -1) with keep: true
+  row = slab(2, 0) with solid: true
+  cuts([header, row, row, row, row, row], 50) == "0:0-10 1:0-20 2:0-20 | 0:0-10* 3:0-20 4:0-20 | 0:0-10* 5:0-20"
+
+test Nagłówek wyższy niż pół strony stoi raz
+  header = slab(3, -1) with keep: true
+  row = slab(2, 0) with solid: true
+  cuts([header, row, row], 50) == "0:0-30 1:0-20 | 2:0-20"
+
+test Nowa strona na początku i dwa razy z rzędu nie zostawia pustych stron
+  new_page = slab(0, -1) with rule: NewPage
+  cuts([new_page, slab(1, -1), new_page, new_page, slab(1, -1), new_page], 50) == "1:0-10 | 4:0-10"
+
+fn widths_of(rows: List<List<String>>, room: Int) -> List<Int>
+  desc Szerokości kolumn tabeli. Każdy znak ma szerokość 900.
+  ink = even() with widths: [0, 1000]
+  columns = at(rows, 0).map(title => column(title))
+  kit = Kit(regular: ink, bold: ink, images: [], accent: "#000000")
+  return column_widths(table(columns, rows), room, kit) as List<Int> or []
+
+test Szerokości kolumn, gdy miejsca jest dość
+  widths_of([["a", "b"]], 20000) == [10000, 10000]
+  widths_of([["aaaa", "a"]], 20000) == [15995, 4004]
+
+test Długi opis zwęża się, a krótkie kolumny zostają całe
+  text = "opis opis opis opis opis opis opis opis opis opis"
+  widths_of([["a", text]], 20000) == [901, 19099]
+  widths_of([["123 456 zł", text]], 20000) == [9001, 10999]
+
+test Szerokości kolumn, gdy miejsca brakuje
+  // Najpierw dzieli się krótka kolumna, a dopiero potem słowa.
+  widths_of([["aaa aaa", "bbbbbbbbbb bbbb", "ccccccc cccc"]], 20000) == [3271, 9714, 7014]
+  widths_of([["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "b"]], 20000) == [19099, 901]
+  widths_of([["a", "b"]], 2999) == []

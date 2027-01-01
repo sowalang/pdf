@@ -1,0 +1,16 @@
+fn text_hex(text: String) -> String
+  example text_hex("") == "FEFF"
+  example text_hex("😀") == "FEFFD83DDE00"
+
+fn escaped(text: String) -> String
+  example escaped("a" + char(0) + char(27) + "b") == "a  b"
+  example escaped("]]>") == "]]&gt;"
+
+test Znaki specjalne i niedozwolone w XML
+  escaped("<a b=\"c\">&") == "&lt;a b=&quot;c&quot;&gt;&amp;"
+  escaped(char(31) + char(32) + char(126) + char(127)) == "  ~ "
+  escaped(char(65533) + char(65534) + char(65535) + "ż€") == char(65533) + "  ż€"
+
+test Profil kolorów bez zmian
+  len(color_profile()) == 410
+  checksum(color_profile()) == 2712621266

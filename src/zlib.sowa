@@ -1,0 +1,17 @@
+desc Kompresja zlib, w PDF nazywana FlateDecode.
+
+type Unpacked
+  desc Rozpakowane dane i liczba bajtów, które zajmowały przed rozpakowaniem.
+  data: Bytes
+  used: Int
+type ZlibError = DamagedZlib
+
+fn compress(data: Bytes) -> Bytes
+  example unpack(compress(to_bytes("ala ma kota, ala ma psa")), 100) is Unpacked
+
+fn unpack(data: Bytes, limit: Int(value >= 0)) -> Unpacked | ZlibError
+  desc Rozpakowuje najwyżej `limit` bajtów, więc mały plik nie zajmie całej pamięci. Uszkodzone i za długie dane to `DamagedZlib`.
+
+fn checksum(data: Bytes) -> Int
+  desc Suma kontrolna Adler-32.
+  example checksum(to_bytes("Wikipedia")) == 300286872

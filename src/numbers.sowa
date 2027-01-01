@@ -1,0 +1,23 @@
+desc Liczby zapisane w plikach binarnych od najstarszego bajtu. Poza końcem danych jest 0, więc uszkodzony plik nie zatrzyma programu.
+
+fn u16(b: Bytes, i: Int) -> Int
+  example u16(bytes([1, 2]), 0) == 258
+  example u16(bytes([1, 2]), 1) == 0
+
+fn i16(b: Bytes, i: Int) -> Int
+  example i16(bytes([255, 254]), 0) == -2
+
+fn u32(b: Bytes, i: Int) -> Int
+  example u32(bytes([0, 1, 0, 0]), 0) == 65536
+
+fn two(n: Int) -> List<Int>
+  desc Dwa bajty. Liczba ujemna jest w kodzie uzupełnień do dwóch.
+  example two(258) == [1, 2]
+  example two(-2) == [255, 254]
+
+fn four(n: Int) -> List<Int>
+  example four(65536) == [0, 1, 0, 0]
+
+fn is_digit(code: Int) -> Bool
+  desc Kod cyfry ASCII.
+  example is_digit(48) && not is_digit(65)

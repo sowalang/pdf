@@ -1,0 +1,295 @@
+fn read_image(file: Bytes) -> Bitmap | PictureProblem
+  if u32(file, 0) == 2303741511 && u32(file, 4) == 218765834
+    return read_png(file)
+  if u16(file, 0) == 65496
+    return read_jpeg(file)
+  return UnknownFormat
+
+// Najwięcej punktów w obrazie. Chroni pamięć przed małym plikiem, który rozpakowuje się do gigabajtów.
+fn too_large(width: Int, height: Int) -> Bool
+  return width > 30000 || height > 30000 || width * height > 25000000
+
+fn read_png(file: Bytes) -> Bitmap | PictureProblem
+  if u32(file, 8) != 13 || u32(file, 12) != 1229472850 || len(file) < 33
+    return DamagedPicture
+  width = u32(file, 16) as Int(value >= 1) or return DamagedPicture
+  height = u32(file, 20) as Int(value >= 1) or return DamagedPicture
+  bits = at(file, 24)
+  kind = at(file, 25)
+  if too_large(width, height)
+    return PictureTooLarge
+  if not good_depth(kind, bits) || at(file, 26) != 0 || at(file, 27) != 0 || at(file, 28) > 1
+    return DamagedPicture
+  if at(file, 28) == 1
+    return InterlacedPicture
+  var packed_rows = bytes([])
+  var palette = bytes([])
+  var clear = bytes([])
+  var i = 33
+  while i + 8 <= len(file)
+    size = u32(file, i)
+    name = u32(file, i + 4)
+    if i + 12 + size > len(file)
+      return DamagedPicture
+    data = slice(file, i + 8, i + 8 + size)
+    if name == 1229209940
+      packed_rows = packed_rows + data
+    if name == 1347179589
+      palette = data
+    if name == 1951551059
+      clear = data
+    i = i + 12 + size
+    if name == 1229278788
+      i = len(file)
+  channels = png_channels(kind)
+  row = (width * channels * bits + 7) / 8
+  found = unpack(packed_rows, max((row + 1) * height, 0)) as Unpacked or return DamagedPicture
+  rows = found.data
+  if len(rows) != max((row + 1) * height, 0) || not good_filters(rows, row + 1)
+    return DamagedPicture
+  plain = Bitmap(
+    width: width, height: height, channels: channels, bits: bits, filter: "FlateDecode", data: slice(packed_rows, 0, found.used),
+    palette: bytes([]), mask: bytes([]), mask_bits: 8, mask_filtered: false, hidden: [], turn: 1,
+  )
+  if kind == 3
+    return with_palette(plain, rows, palette, clear)
+  if kind == 4 || kind == 6
+    // Filtry PNG liczą każdy kanał osobno, więc kolor i przezroczystość można rozdzielić bez ich cofania.
+    wide = bits / 8
+    colors = compress(picked(rows, row + 1, channels * wide, 0, (channels - 1) * wide))
+    mask = compress(picked(rows, row + 1, channels * wide, (channels - 1) * wide, channels * wide))
+    return plain with channels: channels - 1, data: colors, mask: mask, mask_bits: bits, mask_filtered: true
+  if len(clear) == channels * 2
+    return plain with hidden: hidden_color(clear, shift_left(1, bits))
+  return plain
+
+// Z liczb dłuższych niż głębia obrazu liczą się, tak jak w PNG, tylko najniższe bity.
+fn hidden_color(clear: Bytes, limit: Int) -> List<Int>
+  var out = []
+  var i = 0
+  while i < len(clear)
+    level = u16(clear, i) % limit
+    out = out + [level, level]
+    i = i + 2
+  return out
+
+fn good_depth(kind: Int, bits: Int) -> Bool
+  if kind == 0
+    return contains([1, 2, 4, 8, 16], bits)
+  if kind == 3
+    return contains([1, 2, 4, 8], bits)
+  return contains([2, 4, 6], kind) && contains([8, 16], bits)
+
+fn png_channels(kind: Int) -> Int
+  if kind == 2
+    return 3
+  if kind == 4
+    return 2
+  if kind == 6
+    return 4
+  return 1
+
+// Każdy wiersz zaczyna się numerem filtra od 0 do 4.
+fn good_filters(rows: Bytes, step: Int) -> Bool
+  var i = 0
+  while i < len(rows)
+    if at(rows, i) > 4
+      return false
+    i = i + step
+  return true
+
+// Z każdej grupy `group` bajtów bierze te od `from` do `to`, a numer filtra wiersza zostawia.
+fn picked(rows: Bytes, step: Int, group: Int, from: Int, to: Int) -> Bytes
+  var out = bytes([])
+  var row = 0
+  while row < len(rows)
+    out = out + picked_row(rows, row, row + step, group, from, to)
+    row = row + step
+  return out
+
+fn picked_row(rows: Bytes, start: Int, stop: Int, group: Int, from: Int, to: Int) -> Bytes
+  var out = slice(rows, start, start + 1)
+  var i = start + 1
+  while i < stop
+    var k = from
+    while k < to
+      out = out + bytes([at(rows, i + k)])
+      k = k + 1
+    i = i + group
+  return out
+
+fn with_palette(plain: Bitmap, rows: Bytes, palette: Bytes, clear: Bytes) -> Bitmap | PictureProblem
+  if len(palette) == 0 || len(palette) % 3 != 0 || len(palette) > 768
+    return DamagedPicture
+  // Kolor spoza palety w PDF/A jest błędem, więc paleta zawsze ma tyle kolorów, ile da się zapisać.
+  var full = palette
+  while len(full) < shift_left(3, plain.bits)
+    full = full + bytes([0, 0, 0])
+  full = slice(full, 0, shift_left(3, plain.bits))
+  if len(clear) == 0
+    return plain with palette: full
+  return plain with palette: full, mask: compress(palette_mask(unfiltered(rows, plain.width, plain.bits), plain, clear))
+
+// Cofa filtry PNG przy jednym kanale najwyżej 8-bitowym, więc poprzedni bajt to zawsze sąsiad.
+fn unfiltered(rows: Bytes, width: Int, bits: Int) -> Bytes
+  row = (width * bits + 7) / 8
+  var out = bytes([])
+  var i = 0
+  while i < len(rows)
+    filter = at(rows, i)
+    var k = 0
+    while k < row
+      var left = 0
+      var up = 0
+      var corner = 0
+      here = len(out)
+      if k > 0
+        left = at(out, here - 1)
+      if i > 0
+        up = at(out, here - row)
+        if k > 0
+          corner = at(out, here - row - 1)
+      var guess = 0
+      if filter == 1
+        guess = left
+      if filter == 2
+        guess = up
+      if filter == 3
+        guess = (left + up) / 2
+      if filter == 4
+        guess = paeth(left, up, corner)
+      out = out + bytes([(at(rows, i + 1 + k) + guess) % 256])
+      k = k + 1
+    i = i + row + 1
+  return out
+
+fn paeth(left: Int, up: Int, corner: Int) -> Int
+  guess = left + up - corner
+  to_left = abs(guess - left)
+  to_up = abs(guess - up)
+  to_corner = abs(guess - corner)
+  if to_left <= to_up && to_left <= to_corner
+    return left
+  if to_up <= to_corner
+    return up
+  return corner
+
+// Przezroczystość każdego punktu jako jeden bajt.
+fn palette_mask(rows: Bytes, image: Bitmap, clear: Bytes) -> Bytes
+  row = (image.width * image.bits + 7) / 8
+  limit = shift_left(1, image.bits)
+  var out = bytes([])
+  var y = 0
+  while y < image.height
+    var x = 0
+    while x < image.width
+      place = x * image.bits
+      color = shift_right(at(rows, y * row + place / 8), 8 - image.bits - place % 8) % limit
+      if color < len(clear)
+        out = out + bytes([at(clear, color)])
+      else
+        out = out + bytes([255])
+      x = x + 1
+    y = y + 1
+  return out
+
+fn read_jpeg(file: Bytes) -> Bitmap | PictureProblem
+  var out = bytes([255, 216])
+  var turn = 1
+  var frame = 0
+  var i = 2
+  while i + 4 <= len(file)
+    if at(file, i) != 255
+      return DamagedPicture
+    marker = at(file, i + 1)
+    size = u16(file, i + 2)
+    if marker == 255
+      // Przed znacznikiem może stać dowolnie wiele bajtów 255.
+      i = i + 1
+    else
+      if marker < 192 || (marker >= 208 && marker <= 217) || size < 2 || i + 2 + size > len(file)
+        return DamagedPicture
+      if marker == 225 && u32(file, i + 4) == 1165519206
+        turn = exif_turn(file, i + 10, i + 2 + size)
+      if marker >= 192 && marker <= 207 && not contains([196, 200, 204], marker)
+        // Tylko zwykły i stopniowy JPEG. Pozostałych odmian czytniki PDF nie znają.
+        if frame != 0 || marker > 194
+          return DamagedPicture
+        frame = i + 4
+      // Dane aparatu, miniatury i komentarze mogą zdradzać miejsce i autora zdjęcia, więc wypadają.
+      if marker < 224 || (marker == 224 && size == 16) || (marker == 238 && size == 14)
+        out = out + slice(file, i, i + 2 + size)
+      i = i + 2 + size
+      if marker == 218
+        if frame == 0 || size < 6
+          return DamagedPicture
+        rest = jpeg_rest(file, i)
+        if len(rest) == 0
+          return DamagedPicture
+        return jpeg_bitmap(file, frame, out + rest, turn)
+  return DamagedPicture
+
+// Dane obrazu aż do znacznika końca, a gdy go nie ma, to nic. To, co ktoś dopisał dalej, nie trafia do PDF.
+// W stopniowym JPEG-u między przebiegami stoją tabele, a czasem też komentarze i dane aparatu, które wypadają.
+fn jpeg_rest(file: Bytes, from: Int) -> Bytes
+  var out = bytes([])
+  var start = from
+  var i = from
+  while i + 1 < len(file)
+    marker = at(file, i + 1)
+    if at(file, i) != 255 || marker == 0 || marker == 255 || (marker >= 208 && marker <= 215)
+      i = i + 1
+    else
+      if marker == 217
+        return out + slice(file, start, i + 2)
+      next = i + 2 + u16(file, i + 2)
+      if next <= i + 3 || next > len(file)
+        return bytes([])
+      if marker >= 224
+        out = out + slice(file, start, i)
+        start = next
+      i = next
+  return bytes([])
+
+fn jpeg_bitmap(file: Bytes, frame: Int, data: Bytes, turn: Int) -> Bitmap | PictureProblem
+  height = u16(file, frame + 1) as Int(value >= 1) or return DamagedPicture
+  width = u16(file, frame + 3) as Int(value >= 1) or return DamagedPicture
+  channels = at(file, frame + 5)
+  if too_large(width, height)
+    return PictureTooLarge
+  if at(file, frame) != 8 || (channels != 1 && channels != 3)
+    return UnsupportedColors
+  return Bitmap(
+    width: width, height: height, channels: channels, bits: 8, filter: "DCTDecode", data: data,
+    palette: bytes([]), mask: bytes([]), mask_bits: 8, mask_filtered: false, hidden: [], turn: turn,
+  )
+
+// Orientacja zdjęcia zapisana przez aparat: od 1 (prosto) do 8.
+fn exif_turn(file: Bytes, from: Int, to: Int) -> Int
+  exif = slice(file, min(from, to), to)
+  little = u16(exif, 0) == 18761
+  start = exif_number(exif, 4, 4, little)
+  count = exif_number(exif, start, 2, little)
+  var i = 0
+  while i < min(count, 200)
+    entry = start + 2 + i * 12
+    if exif_number(exif, entry, 2, little) == 274
+      turn = exif_number(exif, entry + 8, 2, little)
+      if turn >= 1 && turn <= 8
+        return turn
+      return 1
+    i = i + 1
+  return 1
+
+fn exif_number(b: Bytes, from: Int, size: Int, little: Bool) -> Int
+  if from + size > len(b)
+    return 0
+  var n = 0
+  var i = 0
+  while i < size
+    if little
+      n = n * 256 + at(b, from + size - 1 - i)
+    else
+      n = n * 256 + at(b, from + i)
+    i = i + 1
+  return n

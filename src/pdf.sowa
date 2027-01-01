@@ -1,0 +1,114 @@
+desc
+  Pliki PDF z gotowych bloków: nagłówków, akapitów, kolumn, tabel i obrazów.
+  Każdy plik jest zgodny z PDF/A-2a (archiwum) i PDF/UA-1 (czytniki ekranu) i nie ma w sobie skryptów.
+
+type Document
+  desc Dokument. `language` to np. `pl` albo `en-GB`, a `accent` to kolor nagłówków i linii.
+  title: String(matches(value, "[^ ]"))
+  language: String(matches(value, "^[a-z]{2}(-[A-Z]{2})?$"))
+  page: Page
+  footer: String(len(value) <= 300)
+  page_numbers: Bool
+  fonts: Fonts
+  accent: Color
+  blocks: List<Block>
+
+type Page
+  desc Kartka. `margin` to margines w milimetrach.
+  size: PageSize
+  landscape: Bool
+  margin: Int(value >= 5 && value <= 40)
+
+type PageSize = A4 | A5 | Letter
+
+type Fonts = NotoSans | OwnFonts(regular: Bytes, bold: Bytes)
+
+type Color = String(matches(value, "^#[0-9a-f]{6}$"))
+
+type Block = Heading | Paragraph | Columns | Table | Picture | Line | Space(points: Int(value >= 1 && value <= 1000)) | PageBreak
+
+type Heading
+  desc Nagłówek. Trafia też do zakładek.
+  text: String
+  level: Int(value >= 1 && value <= 3)
+
+type Paragraph
+  desc Akapit. Nowy wiersz w `text` to nowy wiersz na stronie, a `size` jest w punktach. Pusty `link` znaczy, że akapit nie jest odsyłaczem.
+  text: String
+  size: Int(value >= 4 && value <= 100)
+  bold: Bool
+  align: Align
+  color: Color
+  link: Address
+
+type Align = Left | Center | Right
+
+type Address = String(matches(value, "^((https://|mailto:)[!-~]+)?$"))
+
+type Columns
+  desc Kolumny tej samej szerokości, stojące obok siebie.
+  columns: List<List<Item>>(len(value) >= 1 && len(value) <= 12)
+
+type Item = Paragraph | Picture
+
+type Table
+  desc Tabela. Nagłówek powtarza się na każdej stronie, a `totals` to pogrubione wiersze na końcu.
+  columns: List<Column>(len(value) >= 1)
+  rows: List<List<String>>
+  totals: List<List<String>>
+  size: Int(value >= 4 && value <= 100)
+
+type Column
+  title: String
+  align: Align
+
+type Picture
+  desc
+    Obraz PNG albo JPEG o szerokości `width` milimetrów, a gdy nie ma tyle miejsca, to mniejszy.
+    `description` czyta osoba niewidoma. Pusty znaczy, że to tylko ozdoba.
+  image: Bytes
+  description: String
+  width: Int(value >= 1 && value <= 1000)
+  align: Align
+
+type RenderError = MissingCharacter(character: String)
+  | WrongRow(row: Int, cells: Int)
+  | TableTooWide
+  | BadPicture(description: String, problem: PictureProblem)
+  | BadFont(problem: FontProblem)
+
+type PictureProblem = UnknownFormat | DamagedPicture | PictureTooLarge | InterlacedPicture | UnsupportedColors
+
+type FontProblem = NotTrueType | DamagedFont | EmbeddingForbidden
+
+fn document(title: String(matches(value, "[^ ]")), language: String(matches(value, "^[a-z]{2}(-[A-Z]{2})?$")), blocks: List<Block>) -> Document
+  desc Strony A4 z marginesem 20 mm, numerami stron i wbudowanym fontem Noto Sans.
+
+fn heading(text: String) -> Heading
+
+fn paragraph(text: String) -> Paragraph
+  desc Zwykły tekst, 10 punktów, do lewej.
+
+fn link(text: String, address: Address) -> Paragraph
+
+fn table(columns: List<Column>(len(value) >= 1), rows: List<List<String>>) -> Table
+
+fn column(title: String) -> Column
+
+fn numbers(title: String) -> Column
+  desc Kolumna wyrównana do prawej, na liczby i kwoty.
+
+fn picture(image: Bytes, description: String, width: Int(value >= 1 && value <= 1000)) -> Picture
+
+fn render(document: Document) -> Bytes | RenderError
+  desc
+    Gotowy plik. Te same dane dają zawsze ten sam plik.
+    `MissingCharacter` to znak, którego nie ma w foncie albo którego biblioteka nie umie złożyć, np. arabski.
+    `WrongRow` to wiersz tabeli, licząc od 1, w którym liczba komórek nie zgadza się z liczbą kolumn.
+  example render(document("Umowa", "pl", [heading("Umowa"), paragraph("Zażółć gęślą jaźń")])) is Bytes
+  example render(document("Umowa", "pl", [paragraph("שלום")])) is MissingCharacter
+  example render(document("Umowa", "pl", [table([column("Nazwa")], [["a", "b"]])])) is WrongRow
+
+fn printable(text: String, fonts: Fonts) -> String
+  desc Zamienia na „?” znaki, przez które `render` zwróciłby `MissingCharacter`.
+  example printable("Kawa ☕ 5 zł", NotoSans) == "Kawa ? 5 zł"

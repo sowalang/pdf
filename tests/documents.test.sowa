@@ -1,0 +1,62 @@
+// Dokumenty, których cały wynik pilnują testy. Gotowe pliki sprawdził veraPDF (PDF/A-2a i PDF/UA-1).
+
+fn report() -> Document
+  desc Wszystkie bloki, z tabelą na kilka stron.
+  long = "Litwo! Ojczyzno moja! ty jesteś jak zdrowie. Ile cię trzeba cenić, ten tylko się dowie, kto cię stracił. "
+  var rows = []
+  while len(rows) < 70
+    n = len(rows) + 1
+    rows = rows + [[to_string(n), "Usługa z długą nazwą, która zajmuje w tej kolumnie tabeli więcej niż jeden wiersz, więc wiersz tabeli jest wyższy", to_string(n * 1234) + ",50 zł"]]
+  columns = [numbers("Lp."), column("Nazwa"), numbers("Kwota")]
+  return document("Raport <&\"> 1/2027", "pl", [
+    heading("Raport"),
+    paragraph(long + long + long + long),
+    heading("Kolumny") with level: 2,
+    Columns(columns: [[paragraph("Lewa\nkolumna"), picture(rgba_png(), "Kwadrat", 20)], [paragraph(long) with align: Right], [link("Strona", "https://example.com/a?b=(c)") with align: Center]]),
+    Line,
+    Space(points: 30),
+    heading("Tabela") with level: 3,
+    table(columns, rows) with totals: [["", "Razem", "1 000,00 zł"]],
+    PageBreak,
+    paragraph("Ważne 1 234,50 zł i „koniec” — Ελλάδα, Київ, ≤ €") with bold: true, size: 14, color: "#aa3300", align: Center,
+    link("Napisz do nas, a odpowiemy tak szybko, jak tylko się da, zwykle jeszcze tego samego dnia, a najpóźniej następnego dnia roboczego rano", "mailto:biuro@example.com"),
+    paragraph("Bardzodługiesłowobezspacji" + "abcdefghijklmnopqrstuvwxyz" + "abcdefghijklmnopqrstuvwxyz" + "abcdefghijklmnopqrstuvwxyz") with size: 20,
+  ]) with footer: "Dokument próbny, który ma długą stopkę. " + long
+
+fn album() -> Document
+  desc Obrazy każdego rodzaju i zdjęcie we wszystkich ośmiu orientacjach.
+  var blocks = [heading("Obrazy"), picture(rgba_png(), "Kolor", 40), picture(palette_png(), "", 40) with align: Center, picture(gray_png(), "Szary", 1000) with align: Right]
+  for turn in [1, 2, 3, 4, 5, 6, 7, 8]
+    blocks = blocks + [picture(replace_at(photo_jpeg(), 61, turn), "Obrót " + to_string(turn), 30)]
+  page = Page(size: A5, landscape: true, margin: 10)
+  return document("Album", "en-GB", blocks) with page: page, page_numbers: false, accent: "#008040"
+
+fn letter() -> Document
+  desc Własny font i kartka Letter.
+  fonts = OwnFonts(regular: small_font(), bold: small_font())
+  page = Page(size: Letter, landscape: false, margin: 40)
+  return document("List", "pl", [heading("AŁa Uaż"), paragraph("aaa Uaaa żóó")]) with fonts: fonts, page: page, page_numbers: false
+
+fn whole(document: Document) -> Int
+  desc Suma kontrolna rozpakowanej treści pliku albo -1.
+  match render(document)
+    Bytes file => return checksum(to_bytes(contents(file)))
+    _ => return -1
+
+fn whole_file(document: Document) -> Int
+  desc Suma kontrolna całego pliku albo -1.
+  match render(document)
+    Bytes file => return checksum(file)
+    _ => return -1
+
+test Raport bez zmian
+  whole(report()) == 1882065556
+  whole_file(report()) == 2044008191
+
+test Album bez zmian
+  whole(album()) == 4189028825
+  whole_file(album()) == 3588534370
+
+test List bez zmian
+  whole(letter()) == 223915237
+  whole_file(letter()) == 1330883573

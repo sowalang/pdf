@@ -1,0 +1,180 @@
+fn read_image(file: Bytes) -> Bitmap | PictureProblem
+  example read_image(bytes([])) == UnknownFormat
+  example read_image(white_png()) is Bitmap
+  example read_image(slice(white_png(), 0, 30)) == DamagedPicture
+  example read_image(bytes([255, 216, 255])) == DamagedPicture
+
+test Rozmiar z nagłówka PNG ma granicę
+  read_image(png([0, 0, 117, 49, 0, 0, 0, 1, 8, 2, 0, 0, 0], bytes([]))) == PictureTooLarge
+  read_image(png([0, 0, 39, 16, 0, 0, 39, 16, 8, 2, 0, 0, 0], bytes([]))) == PictureTooLarge
+
+test PNG z przeplotem jest odrzucany
+  read_image(png([0, 0, 0, 2, 0, 0, 0, 1, 8, 2, 0, 0, 1], bytes([]))) == InterlacedPicture
+
+test PNG z za krótkimi danymi jest uszkodzony
+  read_image(png([0, 0, 0, 2, 0, 0, 0, 9, 8, 2, 0, 0, 0], compress(bytes([0, 1, 2, 3, 4, 5, 6])))) == DamagedPicture
+
+fn visible(image: Bytes) -> Int
+  desc Suma kontrolna maski przezroczystości.
+  match read_image(image)
+    Bitmap b => return unpacked_sum(b.mask, 1000000)
+    _ => return -1
+
+test Przezroczystość palety jest taka jak w innym programie
+  visible(palette_png()) == 4154411477
+
+test Ze zdjęcia znikają dane aparatu, komentarze i dopiski
+  photo = read_image(photo_jpeg()) as Bitmap or try read_image(bytes([]))
+  photo.turn == 6
+  photo.width == 16
+  len(split(to_hex(photo.data), to_hex(to_bytes("tajny")))) == 1
+  len(split(to_hex(photo.data), to_hex(to_bytes("Tajny")))) == 1
+
+test Ucięty obraz to błąd w każdym miejscu
+  for file in [rgba_png(), palette_png(), photo_jpeg()]
+    var i = 0
+    while i < 600 && i < len(file) - 30
+      read_image(slice(file, 0, i)) is PictureProblem
+      i = i + 1
+
+fn problem(image: Bytes) -> String
+  desc Nazwa błędu albo `ok`.
+  match read_image(image)
+    Bitmap _ => return "ok"
+    UnknownFormat => return "nieznany"
+    InterlacedPicture => return "przeplot"
+    PictureTooLarge => return "za duży"
+    UnsupportedColors => return "kolory"
+    DamagedPicture => return "uszkodzony"
+
+fn kept(image: Bytes) -> Bytes
+  desc Dane, które trafią do pliku PDF.
+  return (read_image(image) as Bitmap or return bytes([])).data
+
+fn jpeg(parts: Bytes) -> Bytes
+  desc JPEG z podanymi blokami, ramką 2 × 1 i krótkim przebiegiem.
+  return bytes([255, 216]) + parts + frame(192, 8, 2, 3) + scan() + bytes([255, 217])
+
+fn block(marker: Int, data: Bytes) -> Bytes
+  return bytes([255, marker, (len(data) + 2) / 256, (len(data) + 2) % 256]) + data
+
+fn frame(marker: Int, bits: Int, width: Int, channels: Int) -> Bytes
+  return block(marker, bytes([bits, 0, 1, width / 256, width % 256, channels, 1, 17, 0]))
+
+fn scan() -> Bytes
+  return block(218, bytes([1, 1, 0, 0, 63, 0])) + bytes([1, 255, 0, 2, 255, 208, 3])
+
+fn framed_by(frames: Bytes) -> String
+  desc Wynik dla JPEG-a z podanymi ramkami zamiast zwykłej.
+  return problem(bytes([255, 216]) + frames + scan() + bytes([255, 217]))
+
+test Zwykły JPEG przechodzi bez zmian
+  plain = jpeg(block(219, bytes([0, 1])) + block(196, bytes([0, 1])))
+  kept(plain) == plain
+  kept(jpeg(block(224, to_bytes("JFIF0123456789")))) == jpeg(block(224, to_bytes("JFIF0123456789")))
+  kept(jpeg(block(238, to_bytes("Adobe0123456")))) == jpeg(block(238, to_bytes("Adobe0123456")))
+  kept(jpeg(bytes([255, 255]))) == jpeg(bytes([]))
+
+test Dodatkowe dane w JPEG-u wypadają w każdym miejscu
+  for marker in [224, 225, 226, 237, 238, 239, 254]
+    extra = block(marker, to_bytes("tajne dane, które nie powinny wyjść"))
+    kept(jpeg(extra)) == jpeg(bytes([]))
+    kept(bytes([255, 216]) + frame(192, 8, 2, 3) + scan() + extra + scan() + bytes([255, 217]) + extra) == bytes([255, 216]) + frame(192, 8, 2, 3) + scan() + scan() + bytes([255, 217])
+
+test Odmiany JPEG
+  for marker in [192, 193, 194]
+    framed_by(frame(marker, 8, 2, 3)) == "ok"
+    framed_by(frame(marker, 8, 2, 1)) == "ok"
+    framed_by(frame(marker, 8, 2, 4)) == "kolory"
+    framed_by(frame(marker, 8, 2, 2)) == "kolory"
+    framed_by(frame(marker, 12, 2, 3)) == "kolory"
+    framed_by(frame(marker, 8, 0, 3)) == "uszkodzony"
+    framed_by(frame(marker, 8, 30000, 3)) == "ok"
+    framed_by(frame(marker, 8, 30001, 3)) == "za duży"
+  for marker in [195, 197, 198, 199, 201, 202, 203, 205, 206, 207]
+    framed_by(frame(marker, 8, 2, 3)) == "uszkodzony"
+  framed_by(bytes([])) == "uszkodzony"
+  framed_by(frame(192, 8, 2, 3) + frame(192, 8, 2, 3)) == "uszkodzony"
+
+test Uszkodzone bloki JPEG
+  for marker in [0, 1, 191, 208, 216, 217]
+    problem(jpeg(block(marker, bytes([1, 2])))) == "uszkodzony"
+  for marker in [196, 200, 204, 219, 221]
+    problem(jpeg(block(marker, bytes([1, 2])))) == "ok"
+  problem(jpeg(bytes([255, 219, 0, 1]))) == "uszkodzony"
+  problem(jpeg(bytes([255, 219, 255, 255]))) == "uszkodzony"
+  problem(jpeg(bytes([1]))) == "uszkodzony"
+
+fn turned_by(number: Int, little: Bool) -> Int
+  desc Obrót z JPEG-a, w którym aparat zapisał podaną liczbę.
+  var exif = [77, 77, 0, 42, 0, 0, 0, 8, 0, 2, 1, 0, 0, 3, 0, 0, 0, 1, 0, 5, 0, 0, 1, 18, 0, 3, 0, 0, 0, 1, 0, number, 0, 0]
+  if little
+    exif = [73, 73, 42, 0, 8, 0, 0, 0, 2, 0, 0, 1, 3, 0, 1, 0, 0, 0, 5, 0, 0, 0, 18, 1, 3, 0, 1, 0, 0, 0, number, 0, 0, 0]
+  image = jpeg(block(225, to_bytes("Exif") + bytes([0, 0]) + bytes(exif)))
+  return (read_image(image) as Bitmap or return -1).turn
+
+test Obrót zdjęcia
+  for little in [false, true]
+    for number in [1, 2, 3, 4, 5, 6, 7, 8]
+      turned_by(number, little) == number
+    turned_by(0, little) == 1
+    turned_by(9, little) == 1
+
+fn plain_png(header: List<Int>, rows: List<Int>, extra: Bytes) -> Bytes
+  desc PNG z dodatkowymi blokami przed danymi.
+  return bytes([137, 80, 78, 71, 13, 10, 26, 10]) + chunk("IHDR", bytes(header)) + extra + chunk("IDAT", compress(bytes(rows))) + chunk("IEND", bytes([]))
+
+test Nagłówek PNG
+  none = bytes([])
+  problem(plain_png([0, 0, 0, 1, 0, 0, 0, 1, 8, 0, 0, 0, 0], [0, 7], none)) == "ok"
+  problem(plain_png([0, 0, 0, 1, 0, 0, 0, 1, 8, 0, 1, 0, 0], [0, 7], none)) == "uszkodzony"
+  problem(plain_png([0, 0, 0, 1, 0, 0, 0, 1, 8, 0, 0, 1, 0], [0, 7], none)) == "uszkodzony"
+  problem(plain_png([0, 0, 0, 1, 0, 0, 0, 1, 8, 0, 0, 0, 2], [0, 7], none)) == "uszkodzony"
+  problem(plain_png([0, 0, 0, 0, 0, 0, 0, 1, 8, 0, 0, 0, 0], [0, 7], none)) == "uszkodzony"
+  problem(plain_png([0, 0, 0, 1, 0, 0, 0, 0, 8, 0, 0, 0, 0], [0, 7], none)) == "uszkodzony"
+  problem(plain_png([0, 0, 0, 1, 0, 0, 0, 1, 8, 0, 0, 0, 0], [5, 7], none)) == "uszkodzony"
+  problem(plain_png([0, 0, 0, 1, 0, 0, 0, 1, 8, 0, 0, 0, 0], [0, 7, 0], none)) == "uszkodzony"
+  problem(plain_png([0, 0, 0, 9, 0, 0, 0, 1, 1, 0, 0, 0, 0], [0, 7, 0], none)) == "ok"
+  problem(plain_png([0, 0, 0, 1, 0, 0, 0, 1, 16, 0, 0, 0, 0], [0, 7, 0], none)) == "ok"
+
+test Największy rozmiar PNG
+  // Obraz bez danych jest uszkodzony, więc inny wynik znaczy, że zatrzymał go rozmiar.
+  too_large(5000, 5000) == false
+  too_large(5001, 5000) == true
+  too_large(30000, 1) == false
+  too_large(30001, 1) == true
+  too_large(1, 30000) == false
+  too_large(1, 30001) == true
+
+test Głębia kolorów PNG
+  var good = []
+  var kind = 0
+  while kind < 9
+    var bits = 0
+    while bits < 33
+      if good_depth(kind, bits)
+        good = good + [kind * 100 + bits]
+      bits = bits + 1
+    kind = kind + 1
+  good == [1, 2, 4, 8, 16, 208, 216, 301, 302, 304, 308, 408, 416, 608, 616]
+
+test Przezroczysty kolor PNG
+  rgb = [0, 0, 0, 1, 0, 0, 0, 1, 8, 2, 0, 0, 0]
+  image = plain_png(rgb, [0, 1, 2, 3], chunk("tRNS", bytes([0, 1, 0, 2, 9, 3])))
+  (read_image(image) as Bitmap or try read_image(bytes([]))).hidden == [1, 1, 2, 2, 3, 3]
+  short = plain_png(rgb, [0, 1, 2, 3], chunk("tRNS", bytes([0, 1])))
+  (read_image(short) as Bitmap or try read_image(bytes([]))).hidden == []
+
+fn with_colors(size: Int) -> String
+  desc Wynik dla obrazu z paletą o podanej liczbie bajtów.
+  var palette = []
+  while len(palette) < size
+    palette = palette + [9]
+  return problem(plain_png([0, 0, 0, 1, 0, 0, 0, 1, 8, 3, 0, 0, 0], [0, 0], chunk("PLTE", bytes(palette))))
+
+test Rozmiar palety
+  with_colors(0) == "uszkodzony"
+  with_colors(2) == "uszkodzony"
+  with_colors(3) == "ok"
+  with_colors(768) == "ok"
+  with_colors(771) == "uszkodzony"
