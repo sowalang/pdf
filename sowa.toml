@@ -1,0 +1,3 @@
+# Biblioteka: projekt bez main. Publiczne jest to, co stoi w src/sopdf.sowa.
+[project]
+name = "sopdf"
