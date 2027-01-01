@@ -1,27 +1,27 @@
-# sopdf
+# pdf
 
 Biblioteka w języku [Sowa](https://github.com/sowalang/sowa): robi pliki PDF, np. faktury, umowy i raporty. Jest napisana w całości w Sowie i nie używa żadnego innego programu ani biblioteki.
 
 **Wersje 0.x są próbne.** Funkcje i typy mogą się zmienić w każdej wersji.
 
 ```sh
-sowa add https://github.com/sowalang/sopdf
+sowa add https://github.com/sowalang/pdf
 ```
 
 ```
-fn summary() -> sopdf.Document
+fn summary() -> pdf.Document
   rows = [["Projekt strony", "4 920,00 zł"], ["Hosting", "738,00 zł"]]
-  return sopdf.document("Rozliczenie 1/2027", "pl", [
-    sopdf.heading("Rozliczenie 1/2027"),
-    sopdf.paragraph("Dziękujemy za współpracę."),
-    sopdf.table([sopdf.column("Usługa"), sopdf.numbers("Kwota")], rows) with totals: [["Razem", "5 658,00 zł"]],
-    sopdf.link("Zapłać w internecie", "https://example.com/zaplac"),
+  return pdf.document("Rozliczenie 1/2027", "pl", [
+    pdf.heading("Rozliczenie 1/2027"),
+    pdf.paragraph("Dziękujemy za współpracę."),
+    pdf.table([pdf.column("Usługa"), pdf.numbers("Kwota")], rows) with totals: [["Razem", "5 658,00 zł"]],
+    pdf.link("Zapłać w internecie", "https://example.com/zaplac"),
   ])
 ```
 
-`sopdf.render(summary())` zwraca gotowy plik jako `Bytes` albo `sopdf.RenderError`. Zapisuje go już program, np. przez `files.write_bytes`.
+`pdf.render(summary())` zwraca gotowy plik jako `Bytes` albo `pdf.RenderError`. Zapisuje go już program, np. przez `files.write_bytes`.
 
-Wszystko, co biblioteka udostępnia, stoi w [src/sopdf.sowa](src/sopdf.sowa). Kod jest w [impl/](impl/).
+Wszystko, co biblioteka udostępnia, stoi w [src/pdf.sowa](src/pdf.sowa). Kod jest w [impl/](impl/).
 
 ## Co umie
 

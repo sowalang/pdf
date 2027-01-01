@@ -111,7 +111,7 @@ fn refs(first: Int, count: Int) -> String
   return out
 
 fn producer() -> String
-  return "Sowa sopdf 0.1.0"
+  return "Sowa pdf 0.1.0"
 
 fn information(document: Document) -> String
   return "<</Title<" + text_hex(document.title) + ">/Producer(" + producer() + ")>>"

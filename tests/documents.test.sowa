@@ -50,13 +50,13 @@ fn whole_file(document: Document) -> Int
     _ => return -1
 
 test Raport bez zmian
-  whole(report()) == 3238202201
-  whole_file(report()) == 1509763174
+  whole(report()) == 1882065556
+  whole_file(report()) == 2044008191
 
 test Album bez zmian
-  whole(album()) == 1089766072
-  whole_file(album()) == 3824527022
+  whole(album()) == 4189028825
+  whole_file(album()) == 3588534370
 
 test List bez zmian
-  whole(letter()) == 2561387989
-  whole_file(letter()) == 2139797055
+  whole(letter()) == 223915237
+  whole_file(letter()) == 1330883573
