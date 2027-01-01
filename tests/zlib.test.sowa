@@ -1,0 +1,60 @@
+fn round_trip(data: Bytes) -> Bytes
+  match unpack(compress(data), len(data))
+    Unpacked back => return back.data
+    _ => return to_bytes("uszkodzone")
+
+fn compress(data: Bytes) -> Bytes
+  example round_trip(bytes([])) == bytes([])
+  example round_trip(bytes([0])) == bytes([0])
+  property round_trip(data) == data
+
+fn unpack(data: Bytes, limit: Int(value >= 0)) -> Unpacked | ZlibError
+  example unpack(bytes([]), 10) == DamagedZlib
+  example unpack(compress(to_bytes("ala")), 2) == DamagedZlib
+  example unpack(to_bytes("to nie zlib"), 100) == DamagedZlib
+
+fn checksum(data: Bytes) -> Int
+  example checksum(bytes([])) == 1
+
+test Długie powtórzenia i dane bez powtórzeń wracają bez zmian
+  var same = bytes([7])
+  while len(same) < 200000
+    same = same + same
+  round_trip(same) == same
+  len(compress(same)) < 2000
+  var mixed = bytes([])
+  var x = 12345
+  while len(mixed) < 100000
+    x = (x * 1103515 + 12345) % 2147483648
+    mixed = mixed + bytes([x / 65536 % 256])
+  round_trip(mixed) == mixed
+
+fn unpacked_sum(data: Bytes, limit: Int(value >= 0)) -> Int
+  desc Suma kontrolna rozpakowanych danych albo -1.
+  match unpack(data, limit)
+    Unpacked part => return checksum(part.data)
+    _ => return -1
+
+fn squeezed(data: Bytes, limit: Int(value >= 0)) -> Int
+  desc Suma kontrolna danych rozpakowanych, spakowanych i znów rozpakowanych.
+  match unpack(data, limit)
+    Unpacked part => return unpacked_sum(compress(part.data), limit)
+    _ => return -1
+
+// Sumy policzył program zlib.
+test Dane spakowane przez inny program
+  unpacked_sum(dynamic_zlib(), 32993) == 771545123
+  unpacked_sum(dynamic_zlib(), 32992) == -1
+  unpacked_sum(fixed_zlib(), 3000) == 1347428767
+  unpacked_sum(stored_zlib(), 700) == 4069813532
+  squeezed(dynamic_zlib(), 32993) == 771545123
+
+test Ucięte dane to błąd w każdym miejscu
+  for file in [fixed_zlib(), stored_zlib()]
+    // Za danymi jest jeszcze wypełnienie z base64.
+    used = (unpack(file, 3000) as Unpacked or Unpacked(data: bytes([]), used: 0)).used
+    used > 0
+    var i = 0
+    while i < used
+      unpacked_sum(slice(file, 0, i), 3000) == -1
+      i = i + 1

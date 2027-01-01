@@ -1,0 +1,27 @@
+desc Dzielenie tekstu na wiersze.
+
+type Row
+  desc Wiersz to kody znaków od `from` do znaku przed `to`. `width` nie liczy spacji na końcu.
+  from: Int
+  to: Int
+  width: Int
+
+fn characters(text: String) -> List<Int>
+  desc Kody znaków. Tabulator to spacja, znaki niewidoczne znikają, a „o” ze znakiem „´” to „ó”.
+  example characters("to\tó") == [116, 111, 32, 243]
+
+fn code_points(text: String) -> List<Int>
+  desc
+    Kody znaków gotowe do składania na stronie.
+    Spacja po pojedynczej literze („i”, „w”) i w liczbie („1 234”) nie dzieli wiersza.
+  example code_points("to i\tto") == [116, 111, 32, 105, 160, 116, 111]
+  example code_points("1 234,50 zł") == [49, 160, 50, 51, 52, 44, 53, 48, 32, 122, 322]
+
+fn wrapped(codes: List<Int>, ink: Ink, room: Int(value >= 1)) -> List<Row>
+  desc Wiersze nie szersze niż `room` tysięcznych części rozmiaru pisma. Dzieli po spacji i po łączniku, a za długie słowo w dowolnym miejscu.
+
+fn natural_width(codes: List<Int>, ink: Ink) -> Int
+  desc Szerokość najdłuższego wiersza, gdy miejsca nie brakuje.
+
+fn word_width(codes: List<Int>, ink: Ink) -> Int
+  desc Szerokość najdłuższego słowa.

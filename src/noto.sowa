@@ -1,0 +1,7 @@
+desc Wbudowany font Noto Sans: łacina, greka, cyrylica, waluty i kilkadziesiąt symboli.
+
+fn noto(bold: Bool) -> Face
+  example noto(false).name == "NotoSans-Regular"
+
+fn accents() -> List<Int>
+  desc Trójki: litera, znak, który się na nią nakłada, i gotowa litera.

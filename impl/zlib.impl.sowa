@@ -1,0 +1,571 @@
+fn compress(data: Bytes) -> Bytes
+  var out = bytes([120, 156])
+  for part in packed_parts(data)
+    out = out + part
+  sum = checksum(data)
+  return out + bytes([shift_right(sum, 24), bit_and(shift_right(sum, 16), 255), bit_and(shift_right(sum, 8), 255), bit_and(sum, 255)])
+
+// Każdy kawałek jest spakowany osobno, więc pętla dzieli się między rdzenie.
+fn packed_parts(data: Bytes) -> List<Bytes>
+  step = 131072
+  var starts = [0]
+  while at(starts, len(starts) - 1) + step < len(data)
+    starts = starts + [len(starts) * step]
+  var out = []
+  for from in starts
+    out = out + [packed(slice(data, from, min(from + step, len(data))), from + step >= len(data))]
+  return out
+
+fn checksum(data: Bytes) -> Int
+  var a = 1
+  var b = 0
+  var i = 0
+  while i < len(data)
+    // 3800 dodawań mieści się daleko poniżej granicy Int, więc reszta z dzielenia wystarczy raz na tyle bajtów.
+    stop = min(i + 3800, len(data))
+    while i < stop
+      a = a + at(data, i)
+      b = b + a
+      i = i + 1
+    a = a % 65521
+    b = b % 65521
+  return b * 65536 + a
+
+// Lista `size` zer, gdzie `size` to potęga dwójki.
+fn zeros(size: Int) -> List<Int>
+  var out = [0]
+  while len(out) < size
+    out = out + out
+  return out
+
+// Powtórzenia w kawałku. Liczba do 255 to bajt, a większa to długość * 65536 + odległość.
+fn tokens(data: Bytes) -> List<Int>
+  n = len(data)
+  var size = 256
+  while size < n && size < 32768
+    size = size * 2
+  var head = zeros(size)
+  var older = zeros(32768)
+  var out = []
+  var i = 0
+  while i < n
+    var best = 0
+    var distance = 0
+    if i + 2 < n
+      key = bit_and(bit_xor(bit_xor(at(data, i) * 1024, at(data, i + 1) * 32), at(data, i + 2)), size - 1)
+      var place = at(head, key)
+      var tries = 24
+      longest = min(258, n - i)
+      while place > 0 && tries > 0 && i - place + 1 <= 32000
+        start = place - 1
+        if best == 0 || (best < longest && at(data, start + best) == at(data, i + best))
+          var size_here = 0
+          while size_here < longest && at(data, start + size_here) == at(data, i + size_here)
+            size_here = size_here + 1
+          if size_here > best
+            best = size_here
+            distance = i - start
+        next = at(older, bit_and(start, 32767))
+        tries = tries - 1
+        if next >= place || best == longest
+          place = 0
+        else
+          place = next
+      older = replace_at(older, bit_and(i, 32767), at(head, key))
+      head = replace_at(head, key, i + 1)
+    if best >= 4 || (best == 3 && distance < 4096)
+      out = out + [best * 65536 + distance]
+      // Miejsca w środku powtórzenia też trafiają do spisu, ale z długich tylko początek.
+      stop = min(i + min(best, 32), n - 2)
+      var k = i + 1
+      while k < stop
+        key = bit_and(bit_xor(bit_xor(at(data, k) * 1024, at(data, k + 1) * 32), at(data, k + 2)), size - 1)
+        older = replace_at(older, bit_and(k, 32767), at(head, key))
+        head = replace_at(head, key, k + 1)
+        k = k + 1
+      i = i + best
+    else
+      out = out + [at(data, i)]
+      i = i + 1
+  return out
+
+fn length_bases() -> List<Int>
+  return [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258]
+
+fn length_extras() -> List<Int>
+  return [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0]
+
+fn distance_bases() -> List<Int>
+  return [1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577]
+
+fn distance_extras() -> List<Int>
+  return [0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13]
+
+// Dla każdej długości powtórzenia numer jej przedziału.
+fn length_slots() -> List<Int>
+  bases = length_bases()
+  var out = [0, 0, 0]
+  var slot = 0
+  var size = 3
+  while size <= 258
+    while slot < 28 && at(bases, slot + 1) <= size
+      slot = slot + 1
+    out = out + [slot]
+    size = size + 1
+  return out
+
+fn distance_slot(distance: Int) -> Int
+  if distance <= 2
+    return distance - 1
+  var high = 1
+  var rest = shift_right(distance - 1, 1)
+  while rest > 1
+    rest = shift_right(rest, 1)
+    high = high + 1
+  return high * 2 + bit_and(shift_right(distance - 1, high - 1), 1)
+
+// Jeden kawałek danych jako blok z własnymi kodami Huffmana.
+fn packed(data: Bytes, last: Bool) -> Bytes
+  found = tokens(data)
+  slots = length_slots()
+  var symbol_counts = filled(286)
+  var distance_counts = filled(30)
+  for token in found
+    if token < 256
+      symbol_counts = replace_at(symbol_counts, token, at(symbol_counts, token) + 1)
+    else
+      symbol = 257 + at(slots, shift_right(token, 16))
+      symbol_counts = replace_at(symbol_counts, symbol, at(symbol_counts, symbol) + 1)
+      slot = distance_slot(bit_and(token, 65535))
+      distance_counts = replace_at(distance_counts, slot, at(distance_counts, slot) + 1)
+  symbol_counts = replace_at(symbol_counts, 256, 1)
+  symbol_sizes = code_sizes(symbol_counts, 15)
+  distance_sizes = code_sizes(distance_counts, 15)
+  symbol_codes = codes(symbol_sizes)
+  distance_codes = codes(distance_sizes)
+  bases = length_bases()
+  extras = length_extras()
+  far_bases = distance_bases()
+  far_extras = distance_extras()
+
+  head = header(symbol_sizes, distance_sizes, last)
+  var out = head.data
+  var bits = head.bits
+  var count = head.count
+  for token in found
+    if token < 256
+      bits = bits + shift_left(at(symbol_codes, token), count)
+      count = count + at(symbol_sizes, token)
+    else
+      size = shift_right(token, 16)
+      slot = at(slots, size)
+      bits = bits + shift_left(at(symbol_codes, 257 + slot), count)
+      count = count + at(symbol_sizes, 257 + slot)
+      bits = bits + shift_left(size - at(bases, slot), count)
+      count = count + at(extras, slot)
+      while count >= 8
+        out = out + bytes([bit_and(bits, 255)])
+        bits = shift_right(bits, 8)
+        count = count - 8
+      distance = bit_and(token, 65535)
+      far = distance_slot(distance)
+      bits = bits + shift_left(at(distance_codes, far), count)
+      count = count + at(distance_sizes, far)
+      bits = bits + shift_left(distance - at(far_bases, far), count)
+      count = count + at(far_extras, far)
+    while count >= 8
+      out = out + bytes([bit_and(bits, 255)])
+      bits = shift_right(bits, 8)
+      count = count - 8
+  bits = bits + shift_left(at(symbol_codes, 256), count)
+  count = count + at(symbol_sizes, 256)
+  // Pusty blok bez kompresji wyrównuje kawałek do pełnego bajtu.
+  if not last
+    count = count + 3
+  while count > 0
+    out = out + bytes([bit_and(bits, 255)])
+    bits = shift_right(bits, 8)
+    count = count - 8
+  if last
+    return out
+  return out + bytes([0, 0, 255, 255])
+
+fn filled(size: Int) -> List<Int>
+  var out = []
+  while len(out) < size
+    out = out + [0]
+  return out
+
+// Zaczęty blok: pełne bajty i bity, które jeszcze nie złożyły się na bajt.
+type Started
+  data: Bytes
+  bits: Int
+  count: Int
+
+// Długości kodów Huffmana, najwyżej `limit` bitów. Symbol, którego nie ma, dostaje 0.
+fn code_sizes(counts: List<Int>, limit: Int) -> List<Int>
+  var weights = counts
+  // Kod z jednym symbolem nie każdy program czyta, więc są zawsze co najmniej dwa.
+  if len(weights.filter(w => w > 0)) < 2
+    weights = replace_at(replace_at(weights, 0, max(at(weights, 0), 1)), 1, max(at(weights, 1), 1))
+  var sizes = tree_sizes(weights)
+  while too_long(sizes, limit)
+    weights = weights.map(w => flatter(w))
+    sizes = tree_sizes(weights)
+  return sizes
+
+fn too_long(sizes: List<Int>, limit: Int) -> Bool
+  for size in sizes
+    if size > limit
+      return true
+  return false
+
+fn flatter(weight: Int) -> Int
+  if weight == 0
+    return 0
+  return weight / 2 + 1
+
+fn tree_sizes(weights: List<Int>) -> List<Int>
+  // Każdy liść to waga * 512 + symbol, więc porządek liczb to porządek wag.
+  var leaves = []
+  var s = 0
+  for w in weights
+    if w > 0
+      leaves = inserted(leaves, w * 512 + s)
+    s = s + 1
+  n = len(leaves)
+  // Liście od najlżejszego, a za nimi węzły w kolejności powstawania, więc też od najlżejszego.
+  var sums = leaves.map(leaf => shift_right(leaf, 9))
+  var parents = filled(2 * n - 1)
+  var leaf_at = 0
+  var node_at = n
+  while len(sums) < 2 * n - 1
+    var total = 0
+    var taken = 0
+    while taken < 2
+      if leaf_at < n && (node_at >= len(sums) || at(sums, leaf_at) <= at(sums, node_at))
+        total = total + at(sums, leaf_at)
+        parents = replace_at(parents, leaf_at, len(sums))
+        leaf_at = leaf_at + 1
+      else
+        total = total + at(sums, node_at)
+        parents = replace_at(parents, node_at, len(sums))
+        node_at = node_at + 1
+      taken = taken + 1
+    sums = sums + [total]
+  var depths = filled(2 * n - 1)
+  var k = 2 * n - 3
+  while k >= 0
+    depths = replace_at(depths, k, at(depths, at(parents, k)) + 1)
+    k = k - 1
+  var out = filled(len(weights))
+  k = 0
+  while k < n
+    out = replace_at(out, bit_and(at(leaves, k), 511), at(depths, k))
+    k = k + 1
+  return out
+
+// Dokłada liczbę do listy od najmniejszej. `sort_by` zatrzymałoby podział pętli między rdzenie.
+fn inserted(items: List<Int>, item: Int) -> List<Int>
+  var out = items + [item]
+  var i = len(items)
+  while i > 0 && at(out, i - 1) > item
+    out = replace_at(out, i, at(out, i - 1))
+    i = i - 1
+  return replace_at(out, i, item)
+
+// Kody dla długości, z bitami od razu w kolejności zapisu.
+fn codes(sizes: List<Int>) -> List<Int>
+  starts = first_codes(sizes)
+  var next = starts
+  var out = []
+  for size in sizes
+    if size == 0
+      out = out + [0]
+    else
+      out = out + [flipped(at(next, size), size)]
+      next = replace_at(next, size, at(next, size) + 1)
+  return out
+
+// Pierwszy kod każdej długości od 0 do 15.
+fn first_codes(sizes: List<Int>) -> List<Int>
+  var counts = filled(16)
+  for size in sizes
+    if size > 0
+      counts = replace_at(counts, size, at(counts, size) + 1)
+  var out = [0]
+  var code = 0
+  var k = 1
+  while k < 16
+    code = (code + at(counts, k - 1)) * 2
+    out = out + [code]
+    k = k + 1
+  return out
+
+fn flipped(code: Int, size: Int) -> Int
+  var out = 0
+  var rest = code
+  var k = 0
+  while k < size
+    out = out * 2 + bit_and(rest, 1)
+    rest = shift_right(rest, 1)
+    k = k + 1
+  return out
+
+fn size_order() -> List<Int>
+  return [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15]
+
+fn repeat_bits(symbol: Int) -> Int
+  if symbol == 16
+    return 2
+  if symbol == 17
+    return 3
+  return 7
+
+// Początek bloku: długości kodów, zapisane kodem dla długości kodów.
+fn header(symbol_sizes: List<Int>, distance_sizes: List<Int>, last: Bool) -> Started
+  // Symbol * 256 + liczba powtórzeń ponad najmniejszą.
+  var steps = []
+  all = symbol_sizes + distance_sizes
+  var i = 0
+  while i < len(all)
+    size = at(all, i)
+    var run = 1
+    while i + run < len(all) && at(all, i + run) == size
+      run = run + 1
+    if size == 0 && run >= 11
+      run = min(run, 138)
+      steps = steps + [18 * 256 + run - 11]
+    else
+      if size == 0 && run >= 3
+        steps = steps + [17 * 256 + run - 3]
+      else
+        if run >= 4
+          run = min(run, 7)
+          steps = steps + [size * 256, 16 * 256 + run - 4]
+        else
+          run = 1
+          steps = steps + [size * 256]
+    i = i + run
+  var counts = filled(19)
+  for step in steps
+    symbol = step / 256
+    counts = replace_at(counts, symbol, at(counts, symbol) + 1)
+  sizes = code_sizes(counts, 7)
+  size_codes = codes(sizes)
+
+  var bits = 4
+  if last
+    bits = 5
+  // 286 symboli, 30 odległości i 19 długości kodów.
+  bits = bits + shift_left(29, 3) + shift_left(29, 8) + shift_left(15, 13)
+  var count = 17
+  var out = bytes([])
+  for k in size_order()
+    while count >= 8
+      out = out + bytes([bit_and(bits, 255)])
+      bits = shift_right(bits, 8)
+      count = count - 8
+    bits = bits + shift_left(at(sizes, k), count)
+    count = count + 3
+  for step in steps
+    while count >= 8
+      out = out + bytes([bit_and(bits, 255)])
+      bits = shift_right(bits, 8)
+      count = count - 8
+    symbol = step / 256
+    bits = bits + shift_left(at(size_codes, symbol), count)
+    count = count + at(sizes, symbol)
+    if symbol >= 16
+      bits = bits + shift_left(step % 256, count)
+      count = count + repeat_bits(symbol)
+  while count >= 8
+    out = out + bytes([bit_and(bits, 255)])
+    bits = shift_right(bits, 8)
+    count = count - 8
+  return Started(data: out, bits: bits, count: count)
+
+fn unpack(data: Bytes, limit: Int(value >= 0)) -> Unpacked | ZlibError
+  if len(data) < 6 || bit_and(at(data, 0), 15) != 8 || (at(data, 0) * 256 + at(data, 1)) % 31 != 0 || bit_and(at(data, 1), 32) != 0
+    return DamagedZlib
+  bases = length_bases()
+  extras = length_extras()
+  far_bases = distance_bases()
+  far_extras = distance_extras()
+  // Miejsce w danych liczone w bitach. Odczyt za końcem daje zera, a sprawdza to koniec każdego bloku.
+  var p = 16
+  var out = bytes([])
+  var last = false
+  while not last
+    last = taken(data, p, 1) == 1
+    kind = taken(data, p + 1, 2)
+    p = p + 3
+    if kind == 3
+      return DamagedZlib
+    if kind == 0
+      from = (p + 7) / 8
+      size = taken(data, from * 8, 16)
+      if from + 4 + size > len(data) || size + taken(data, from * 8 + 16, 16) != 65535 || len(out) + size > limit
+        return DamagedZlib
+      out = out + slice(data, from + 4, from + 4 + size)
+      p = (from + 4 + size) * 8
+    else
+      var trees = fixed_trees(p)
+      if kind == 2
+        trees = read_trees(data, p) as Trees or return DamagedZlib
+      symbols = trees.symbols
+      distances = trees.distances
+      symbol_mask = len(symbols) - 1
+      distance_mask = len(distances) - 1
+      p = trees.next
+      var open = true
+      while open
+        entry = at(symbols, bit_and(taken(data, p, 15), symbol_mask))
+        symbol = entry / 16
+        p = p + entry % 16
+        if entry == 0 || p > len(data) * 8 || len(out) > limit
+          return DamagedZlib
+        if symbol < 256
+          out = out + bytes([symbol])
+        else
+          if symbol == 256
+            open = false
+          else
+            if symbol > 285
+              return DamagedZlib
+            size = at(bases, symbol - 257) + taken(data, p, at(extras, symbol - 257))
+            p = p + at(extras, symbol - 257)
+            far = at(distances, bit_and(taken(data, p, 15), distance_mask))
+            p = p + far % 16
+            if far == 0 || far / 16 > 29
+              return DamagedZlib
+            distance = at(far_bases, far / 16) + taken(data, p, at(far_extras, far / 16))
+            p = p + at(far_extras, far / 16)
+            if distance > len(out) || len(out) + size > limit
+              return DamagedZlib
+            if distance >= size
+              out = out + slice(out, len(out) - distance, len(out) - distance + size)
+            else
+              var k = 0
+              while k < size
+                out = out + bytes([at(out, len(out) - distance)])
+                k = k + 1
+  end = (p + 7) / 8
+  if end + 4 > len(data) || len(out) > limit
+    return DamagedZlib
+  sum = at(data, end) * 16777216 + at(data, end + 1) * 65536 + at(data, end + 2) * 256 + at(data, end + 3)
+  if sum != checksum(out)
+    return DamagedZlib
+  return Unpacked(data: out, used: end + 4)
+
+// Tablice do odczytu kodów: pod każdym początkiem bitów symbol * 16 + długość kodu, a 0 to kod, którego nie ma.
+type Trees
+  symbols: List<Int>
+  distances: List<Int>
+  next: Int
+
+// Od 0 do 16 bitów od bitu `p`.
+fn taken(data: Bytes, p: Int, size: Int) -> Int
+  i = shift_right(p, 3)
+  var three = 0
+  if i + 2 < len(data)
+    three = at(data, i) + at(data, i + 1) * 256 + at(data, i + 2) * 65536
+  else
+    if i < len(data)
+      three = at(data, i)
+    if i + 1 < len(data)
+      three = three + at(data, i + 1) * 256
+  return bit_and(shift_right(three, bit_and(p, 7)), shift_left(1, size) - 1)
+
+fn fixed_trees(from: Int) -> Trees
+  var sizes = []
+  while len(sizes) < 288
+    if len(sizes) < 144
+      sizes = sizes + [8]
+    else
+      if len(sizes) < 256
+        sizes = sizes + [9]
+      else
+        if len(sizes) < 280
+          sizes = sizes + [7]
+        else
+          sizes = sizes + [8]
+  var far = []
+  while len(far) < 32
+    far = far + [5]
+  return Trees(symbols: decoding_table(sizes) as List<Int> or [0], distances: decoding_table(far) as List<Int> or [0], next: from)
+
+fn read_trees(data: Bytes, from: Int) -> Trees | ZlibError
+  symbols = taken(data, from, 5) + 257
+  distances = taken(data, from + 5, 5) + 1
+  sizes_count = taken(data, from + 10, 4) + 4
+  order = size_order()
+  var p = from + 14
+  var sizes = filled(19)
+  var i = 0
+  while i < sizes_count
+    sizes = replace_at(sizes, at(order, i), taken(data, p, 3))
+    p = p + 3
+    i = i + 1
+  steps = try decoding_table(sizes)
+  var all = []
+  while len(all) < symbols + distances
+    entry = at(steps, bit_and(taken(data, p, 7), len(steps) - 1))
+    if entry == 0 || p > len(data) * 8
+      return DamagedZlib
+    p = p + entry % 16
+    symbol = entry / 16
+    if symbol < 16
+      all = all + [symbol]
+    else
+      var size = 0
+      var run = 0
+      if symbol == 16
+        if len(all) == 0
+          return DamagedZlib
+        size = at(all, len(all) - 1)
+        run = 3 + taken(data, p, 2)
+      else
+        if symbol == 17
+          run = 3 + taken(data, p, 3)
+        else
+          run = 11 + taken(data, p, 7)
+      p = p + repeat_bits(symbol)
+      while run > 0
+        all = all + [size]
+        run = run - 1
+  if len(all) != symbols + distances
+    return DamagedZlib
+  var symbol_sizes = []
+  var distance_sizes = []
+  i = 0
+  while i < len(all)
+    if i < symbols
+      symbol_sizes = symbol_sizes + [at(all, i)]
+    else
+      distance_sizes = distance_sizes + [at(all, i)]
+    i = i + 1
+  return Trees(symbols: try decoding_table(symbol_sizes), distances: try decoding_table(distance_sizes), next: p)
+
+fn decoding_table(sizes: List<Int>) -> List<Int> | ZlibError
+  var longest = 1
+  for size in sizes
+    longest = max(longest, size)
+  room = shift_left(1, longest)
+  var used = 0
+  for size in sizes
+    if size > 0
+      used = used + shift_left(1, longest - size)
+  if used > room
+    return DamagedZlib
+  all = codes(sizes)
+  var out = zeros(room)
+  var symbol = 0
+  for size in sizes
+    if size > 0
+      var k = at(all, symbol)
+      while k < room
+        out = replace_at(out, k, symbol * 16 + size)
+        k = k + shift_left(1, size)
+    symbol = symbol + 1
+  return out

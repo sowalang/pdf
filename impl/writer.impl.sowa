@@ -1,0 +1,437 @@
+// Numery obiektów. Zwykłe obiekty idą po kolei od 1, a strumienie za nimi.
+type Numbers
+  images: Int
+  sheets: Int
+  arrays: Int
+  nodes: Int
+  links: Int
+  bookmarks: Int
+  streams: Int
+
+fn text_hex(text: String) -> String
+  return "FEFF" + codes_hex(characters(text))
+
+fn codes_hex(codes: List<Int>) -> String
+  var out = bytes([])
+  for code in codes
+    if code < 65536
+      out = out + bytes(two(code))
+    else
+      out = out + bytes(two(55296 + (code - 65536) / 1024) + two(56320 + (code - 65536) % 1024))
+  return upper(to_hex(out))
+
+fn escaped(text: String) -> String
+  var out = ""
+  for c in chars(text)
+    out = out + escaped_char(c)
+  return out
+
+fn escaped_char(c: String) -> String
+  if c == "<"
+    return "&lt;"
+  if c == ">"
+    return "&gt;"
+  if c == "&"
+    return "&amp;"
+  if c == "\""
+    return "&quot;"
+  b = to_bytes(c)
+  if at(b, 0) < 32 || at(b, 0) == 127 || (len(b) == 3 && at(b, 0) == 239 && at(b, 1) == 191 && at(b, 2) >= 190)
+    return " "
+  return c
+
+// Setne części punktu jako liczba z kropką.
+fn points(n: Int) -> String
+  if n < 0
+    return "-" + points(0 - n)
+  return to_string(n / 100) + "." + pad_left(to_string(n % 100), 2, "0")
+
+fn ref(n: Int) -> String
+  return to_string(n) + " 0 R"
+
+fn stream(dictionary: String, data: Bytes) -> Bytes
+  return to_bytes("<<" + dictionary + "/Length " + to_string(len(data)) + ">>stream\n") + data + to_bytes("\nendstream")
+
+fn packed_stream(dictionary: String, data: Bytes) -> Bytes
+  return stream(dictionary + "/Filter/FlateDecode", compress(data))
+
+fn written_file(document: Document, frame: Frame, sheets: List<Sheet>, nodes: List<Node>, bookmarks: List<Bookmark>, kit: Kit) -> Bytes
+  var inks = []
+  var keys = []
+  if len(kit.regular.glyphs) > 0
+    inks = inks + [kit.regular]
+    keys = keys + [font_name(false)]
+  if len(kit.bold.glyphs) > 0
+    inks = inks + [kit.bold]
+    keys = keys + [font_name(true)]
+  var boxes = []
+  var first_links = []
+  for sheet in sheets
+    first_links = first_links + [len(boxes)]
+    boxes = boxes + sheet.boxes.filter(b => b.address != "")
+  // 1 katalog, 2 drzewo stron, 3 dane dokumentu, 4 drzewo znaczników, 5 spis właścicieli, 6 zakładki, 7 zasoby stron.
+  at_sheets = 8 + len(inks) * 3
+  at_arrays = at_sheets + len(sheets)
+  at_nodes = at_arrays + len(sheets)
+  at_links = at_nodes + len(nodes)
+  at_bookmarks = at_links + len(boxes)
+  at_streams = at_bookmarks + len(bookmarks)
+  // Strumienie: opis XMP, profil kolorów, po dwa na font, potem obrazy, maski i treść stron.
+  at_images = at_streams + 2 + len(inks) * 2
+  at_contents = at_images + len(kit.images) * 2
+  n = Numbers(images: at_images, sheets: at_sheets, arrays: at_arrays, nodes: at_nodes, links: at_links, bookmarks: at_bookmarks, streams: at_streams)
+  contents = sheet_streams(sheets)
+  var streams = [stream("/Type/Metadata/Subtype/XML", to_bytes(metadata(document))), packed_stream("/N 3", color_profile())]
+  for ink in inks
+    streams = streams + [packed_stream("/Length1 " + to_string(len(ink.file)), ink.file), packed_stream("", to_bytes(unicode_map(ink)))]
+  streams = streams + image_streams(kit.images, at_images) + contents
+  var plain = [catalog(document, n), page_tree(len(sheets), at_sheets), information(document), "<</Type/StructTreeRoot/K " + ref(at_nodes) + "/ParentTree 5 0 R/ParentTreeNextKey " + to_string(len(sheets) + len(boxes)) + ">>"]
+  plain = plain + [parent_tree(len(sheets), boxes, n), outline_root(bookmarks, at_bookmarks), resources(keys, kit.images, at_images)]
+  var i = 0
+  for ink in inks
+    plain = plain + font_objects(ink, 8 + i * 3, at_streams + 2 + i * 2)
+    i = i + 1
+  plain = plain + page_objects(sheets, first_links, frame, n, at_contents) + owner_arrays(sheets, at_nodes)
+  plain = plain + node_objects(nodes, node_kids(nodes, sheets, first_links, n), at_nodes) + link_objects(boxes, len(sheets)) + bookmark_objects(bookmarks, n)
+  return assembled_file(plain, streams)
+
+fn catalog(document: Document, n: Numbers) -> String
+  intent = "/OutputIntents[<</Type/OutputIntent/S/GTS_PDFA1/OutputConditionIdentifier(sRGB)/Info(sRGB)/DestOutputProfile " + ref(n.streams + 1) + ">>]"
+  return "<</Type/Catalog/Version/1.7/Pages 2 0 R/Metadata " + ref(n.streams) + "/StructTreeRoot 4 0 R/Outlines 6 0 R/MarkInfo<</Marked true>>/Lang(" + document.language + ")/ViewerPreferences<</DisplayDocTitle true>>" + intent + ">>"
+
+fn page_tree(count: Int, first: Int) -> String
+  return "<</Type/Pages/Count " + to_string(count) + "/Kids[" + refs(first, count) + "]>>"
+
+fn refs(first: Int, count: Int) -> String
+  var out = ""
+  var i = 0
+  while i < count
+    out = out + ref(first + i) + " "
+    i = i + 1
+  return out
+
+fn producer() -> String
+  return "Sowa sopdf 0.1.0"
+
+fn information(document: Document) -> String
+  return "<</Title<" + text_hex(document.title) + ">/Producer(" + producer() + ")>>"
+
+fn metadata(document: Document) -> String
+  title = escaped(join(characters(document.title).map(c => char(c)), ""))
+  var out = "<?xpacket begin=\"\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>\n<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">"
+  out = out + "<rdf:Description rdf:about=\"\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\" xmlns:pdf=\"http://ns.adobe.com/pdf/1.3/\" xmlns:pdfaid=\"http://www.aiim.org/pdfa/ns/id/\" xmlns:pdfuaid=\"http://www.aiim.org/pdfua/ns/id/\">"
+  out = out + "<dc:title><rdf:Alt><rdf:li xml:lang=\"x-default\">" + title + "</rdf:li></rdf:Alt></dc:title><dc:language><rdf:Bag><rdf:li>" + document.language + "</rdf:li></rdf:Bag></dc:language><pdf:Producer>" + producer() + "</pdf:Producer>"
+  out = out + "<pdfaid:part>2</pdfaid:part><pdfaid:conformance>A</pdfaid:conformance><pdfuaid:part>1</pdfuaid:part></rdf:Description>"
+  // PDF/A wymaga opisu pól spoza swojej listy, a pdfuaid na niej nie ma.
+  out = out + "<rdf:Description rdf:about=\"\" xmlns:pdfaExtension=\"http://www.aiim.org/pdfa/ns/extension/\" xmlns:pdfaSchema=\"http://www.aiim.org/pdfa/ns/schema#\" xmlns:pdfaProperty=\"http://www.aiim.org/pdfa/ns/property#\">"
+  out = out + "<pdfaExtension:schemas><rdf:Bag><rdf:li rdf:parseType=\"Resource\"><pdfaSchema:schema>PDF/UA identification</pdfaSchema:schema><pdfaSchema:namespaceURI>http://www.aiim.org/pdfua/ns/id/</pdfaSchema:namespaceURI><pdfaSchema:prefix>pdfuaid</pdfaSchema:prefix>"
+  out = out + "<pdfaSchema:property><rdf:Seq><rdf:li rdf:parseType=\"Resource\"><pdfaProperty:name>part</pdfaProperty:name><pdfaProperty:valueType>Integer</pdfaProperty:valueType><pdfaProperty:category>internal</pdfaProperty:category><pdfaProperty:description>PDF/UA part</pdfaProperty:description></rdf:li></rdf:Seq></pdfaSchema:property>"
+  return out + "</rdf:li></rdf:Bag></pdfaExtension:schemas></rdf:Description></rdf:RDF></x:xmpmeta>\n<?xpacket end=\"r\"?>"
+
+// Do kogo należy każdy oznaczony fragment: najpierw strony, potem odsyłacze.
+fn parent_tree(pages: Int, boxes: List<Box>, n: Numbers) -> String
+  var out = "<</Nums["
+  var i = 0
+  while i < pages
+    out = out + to_string(i) + " " + ref(n.arrays + i) + " "
+    i = i + 1
+  for box in boxes
+    out = out + to_string(i) + " " + ref(n.nodes + box.node) + " "
+    i = i + 1
+  return out + "]>>"
+
+fn resources(keys: List<String>, images: List<Bitmap>, at_images: Int) -> String
+  var out = "<</Font<<"
+  var i = 0
+  for key in keys
+    out = out + key + " " + ref(8 + i * 3)
+    i = i + 1
+  out = out + ">>/XObject<<"
+  i = 0
+  while i < len(images)
+    out = out + "/I" + to_string(i) + " " + ref(at_images + i * 2)
+    i = i + 1
+  return out + ">>>>"
+
+// Trzy obiekty: font, jego znaki i wymiary.
+fn font_objects(ink: Ink, number: Int, file: Int) -> List<String>
+  system = "/CIDSystemInfo<</Registry(Adobe)/Ordering(Identity)/Supplement 0>>"
+  main = "<</Type/Font/Subtype/Type0/BaseFont/" + ink.name + "/Encoding/Identity-H/DescendantFonts[" + ref(number + 1) + "]/ToUnicode " + ref(file + 1) + ">>"
+  inner = "<</Type/Font/Subtype/CIDFontType2/BaseFont/" + ink.name + system + "/CIDToGIDMap/Identity/DW 0/W[0[" + numbers_text(ink.widths) + "]]/FontDescriptor " + ref(number + 2) + ">>"
+  sizes = "/Ascent " + to_string(ink.ascent) + "/Descent " + to_string(0 - ink.descent) + "/CapHeight " + to_string(ink.capitals) + "/FontBBox[" + numbers_text(ink.box) + "]"
+  return [main, inner, "<</Type/FontDescriptor/FontName/" + ink.name + "/Flags 4/ItalicAngle 0/StemV 80" + sizes + "/FontFile2 " + ref(file) + ">>"]
+
+// Kod znaku dla każdego glifu, żeby tekst dało się kopiować i przeszukiwać.
+fn unicode_map(ink: Ink) -> String
+  var out = "/CIDInit/ProcSet findresource begin 12 dict begin begincmap/CIDSystemInfo<</Registry(Adobe)/Ordering(UCS)/Supplement 0>>def/CMapName/Adobe-Identity-UCS def/CMapType 2 def\n1 begincodespacerange<0000><FFFF>endcodespacerange\n"
+  codes = ink.codes
+  var lines = ""
+  var count = 0
+  var i = 1
+  while i < len(codes)
+    code = at(codes, i)
+    if code != 0
+      var meaning = code
+      // Spacja niełamliwa kopiuje się jako zwykła, bo część z nich wstawia sama biblioteka.
+      if code == 160
+        meaning = 32
+      lines = lines + "<" + at(ink.hexes, i) + "><" + codes_hex([meaning]) + ">\n"
+      count = count + 1
+    if count == 100 || (i == len(codes) - 1 && count > 0)
+      out = out + to_string(count) + " beginbfchar\n" + lines + "endbfchar\n"
+      lines = ""
+      count = 0
+    i = i + 1
+  return out + "endcmap CMapName currentdict/CMap defineresource pop end end"
+
+fn image_streams(images: List<Bitmap>, first: Int) -> List<Bytes>
+  var out = []
+  var i = 0
+  for image in images
+    var space = "/DeviceRGB"
+    if image.channels == 1
+      space = "/DeviceGray"
+    if len(image.palette) > 0
+      space = "[/Indexed/DeviceRGB " + to_string(len(image.palette) / 3 - 1) + "<" + to_hex(image.palette) + ">]"
+    size = "/Type/XObject/Subtype/Image/Width " + to_string(image.width) + "/Height " + to_string(image.height)
+    var extra = ""
+    if image.filter == "FlateDecode"
+      extra = predictor(image.channels, image.bits, image.width)
+    if len(image.hidden) > 0
+      extra = extra + "/Mask[" + numbers_text(image.hidden) + "]"
+    if len(image.mask) > 0
+      extra = extra + "/SMask " + ref(first + i * 2 + 1)
+    out = out + [stream(size + "/ColorSpace" + space + "/BitsPerComponent " + to_string(image.bits) + "/Filter/" + image.filter + extra, image.data)]
+    var mask = size + "/ColorSpace/DeviceGray/BitsPerComponent " + to_string(image.mask_bits) + "/Filter/FlateDecode"
+    if image.mask_filtered
+      mask = mask + predictor(1, image.mask_bits, image.width)
+    if len(image.mask) > 0
+      out = out + [stream(mask, image.mask)]
+    else
+      // Obiekt musi być, bo numery są policzone z góry.
+      out = out + [stream("", bytes([]))]
+    i = i + 1
+  return out
+
+fn predictor(channels: Int, bits: Int, width: Int) -> String
+  return "/DecodeParms<</Predictor 15/Colors " + to_string(channels) + "/BitsPerComponent " + to_string(bits) + "/Columns " + to_string(width) + ">>"
+
+fn sheet_streams(sheets: List<Sheet>) -> List<Bytes>
+  var out = []
+  for sheet in sheets
+    out = out + [packed_stream("", to_bytes(sheet.content))]
+  return out
+
+fn page_objects(sheets: List<Sheet>, first_links: List<Int>, frame: Frame, n: Numbers, contents: Int) -> List<String>
+  var out = []
+  media = "/MediaBox[0 0 " + points(frame.page_width) + " " + points(frame.page_height) + "]/Resources 7 0 R/Tabs/S"
+  var i = 0
+  for sheet in sheets
+    links = len(sheet.boxes.filter(b => b.address != ""))
+    var notes = ""
+    if links > 0
+      notes = "/Annots[" + refs(n.links + at(first_links, i), links) + "]"
+    out = out + ["<</Type/Page/Parent 2 0 R" + media + "/StructParents " + to_string(i) + "/Contents " + ref(contents + i) + notes + ">>"]
+    i = i + 1
+  return out
+
+fn owner_arrays(sheets: List<Sheet>, at_nodes: Int) -> List<String>
+  var out = []
+  for sheet in sheets
+    out = out + ["[" + join(sheet.owners.map(node => ref(at_nodes + node)), " ") + "]"]
+  return out
+
+// Fragmenty stron, odsyłacze i położenie obrazów należące do każdego elementu drzewa.
+fn node_kids(nodes: List<Node>, sheets: List<Sheet>, first_links: List<Int>, n: Numbers) -> List<String>
+  var out = nodes.map(node => node.extra + "/K[")
+  var page = 0
+  for sheet in sheets
+    name = ref(n.sheets + page)
+    var mark = 0
+    for node in sheet.owners
+      out = replace_at(out, node, at(out, node) + "<</Type/MCR/Pg " + name + "/MCID " + to_string(mark) + ">>")
+      mark = mark + 1
+    var link_at = at(first_links, page)
+    for box in sheet.boxes
+      if box.address != ""
+        out = replace_at(out, box.node, at(out, box.node) + "<</Type/OBJR/Pg " + name + "/Obj " + ref(n.links + link_at) + ">>")
+        link_at = link_at + 1
+      else
+        place = "/A<</O/Layout/Placement/Block/BBox[" + points(box.left) + " " + points(box.bottom) + " " + points(box.right) + " " + points(box.top) + "]>>"
+        out = replace_at(out, box.node, place + at(out, box.node))
+    page = page + 1
+  return out
+
+fn node_objects(nodes: List<Node>, kids: List<String>, first: Int) -> List<String>
+  // Tabela ma dziesiątki tysięcy dzieci, więc zamiast list są tylko numery: pierwszego dziecka i następnego po nim.
+  var eldest = nodes.map(node => node.parent * 0 - 1)
+  var next = eldest
+  var i = len(nodes) - 1
+  while i >= 0
+    parent = at(nodes, i).parent
+    if parent >= 0
+      next = replace_at(next, i, at(eldest, parent))
+      eldest = replace_at(eldest, parent, i)
+    i = i - 1
+  var out = []
+  i = 0
+  while i < len(nodes)
+    out = out + [node_object(at(nodes, i), at(kids, i), at(eldest, i), next, first)]
+    i = i + 1
+  return out
+
+fn node_object(node: Node, own: String, eldest: Int, next: List<Int>, first: Int) -> String
+  var parent = 4
+  if node.parent >= 0
+    parent = first + node.parent
+  var out = "<</S/" + node.tag + "/P " + ref(parent) + own
+  var child = eldest
+  while child >= 0
+    out = out + ref(first + child) + " "
+    child = at(next, child)
+  return out + "]>>"
+
+fn link_objects(boxes: List<Box>, first_key: Int) -> List<String>
+  var out = []
+  var key = first_key
+  for box in boxes
+    out = out + [link_object(box, key)]
+    key = key + 1
+  return out
+
+fn link_object(box: Box, key: Int) -> String
+  place = points(box.left) + " " + points(box.bottom) + " " + points(box.right) + " " + points(box.top)
+  url = to_hex(to_bytes(box.address))
+  return "<</Type/Annot/Subtype/Link/F 4/Border[0 0 0]/Rect[" + place + "]/StructParent " + to_string(key) + "/Contents<" + text_hex(box.address) + ">/A<</S/URI/URI<" + url + ">>>>>"
+
+fn outline_root(bookmarks: List<Bookmark>, first: Int) -> String
+  if len(bookmarks) == 0
+    return "<</Type/Outlines/Count 0>>"
+  var top = 0
+  var last = 0
+  var i = 0
+  for mark in bookmarks
+    if mark.level == 1
+      top = top + 1
+      last = i
+    i = i + 1
+  return "<</Type/Outlines/First " + ref(first) + "/Last " + ref(first + last) + "/Count " + to_string(top) + ">>"
+
+fn bookmark_objects(bookmarks: List<Bookmark>, n: Numbers) -> List<String>
+  count = len(bookmarks)
+  // Dla każdej zakładki: rodzic, poprzednia i następna na tym samym poziomie, pierwsza i ostatnia pod nią. Brak to -1.
+  none = bookmarks.map(mark => mark.level * 0 - 1)
+  var parents = none
+  var previous = none
+  var next = none
+  var firsts = none
+  var lasts = none
+  var kids = bookmarks.map(mark => mark.level * 0)
+  var latest = [-1, -1, -1, -1]
+  var i = 0
+  for mark in bookmarks
+    before = at(latest, mark.level)
+    if before >= 0
+      previous = replace_at(previous, i, before)
+      next = replace_at(next, before, i)
+    if mark.level > 1
+      parent = at(latest, mark.level - 1)
+      parents = replace_at(parents, i, parent)
+      if at(firsts, parent) < 0
+        firsts = replace_at(firsts, parent, i)
+      lasts = replace_at(lasts, parent, i)
+      kids = replace_at(kids, parent, at(kids, parent) + 1)
+    latest = replace_at(latest, mark.level, i)
+    var deeper = mark.level + 1
+    while deeper < 4
+      latest = replace_at(latest, deeper, -1)
+      deeper = deeper + 1
+    i = i + 1
+  var out = []
+  i = 0
+  while i < count
+    mark = at(bookmarks, i)
+    var parent = 6
+    if at(parents, i) >= 0
+      parent = n.bookmarks + at(parents, i)
+    var body = "<</Title<" + text_hex(mark.title) + ">/Parent " + ref(parent) + named("/Prev ", at(previous, i), n) + named("/Next ", at(next, i), n)
+    if at(kids, i) > 0
+      body = body + named("/First ", at(firsts, i), n) + named("/Last ", at(lasts, i), n) + "/Count -" + to_string(at(kids, i))
+    out = out + [body + "/Dest[" + ref(n.sheets + mark.page) + "/XYZ null " + points(mark.y) + " null]>>"]
+    i = i + 1
+  return out
+
+fn named(key: String, bookmark: Int, n: Numbers) -> String
+  if bookmark < 0
+    return ""
+  return key + ref(n.bookmarks + bookmark)
+
+// Zwykłe obiekty idą po 200 do spakowanych paczek, więc duża tabela nie robi dużego pliku.
+fn assembled_file(plain: List<String>, streams: List<Bytes>) -> Bytes
+  packs = object_packs(plain)
+  // Druga linia z bajtami powyżej 127 mówi programom pocztowym, że to plik binarny.
+  var out = to_bytes("%PDF-1.7\n%") + bytes([226, 227, 207, 211, 10])
+  var index = bytes([0, 0, 0, 0, 0, 255, 255])
+  first_pack = len(plain) + len(streams) + 1
+  var i = 0
+  while i < len(plain)
+    index = index + bytes([2] + four(first_pack + i / 200) + two(i % 200))
+    i = i + 1
+  var number = len(plain) + 1
+  for body in streams + packs
+    index = index + bytes([1] + four(len(out)) + [0, 0])
+    out = out + to_bytes(to_string(number) + " 0 obj\n") + body + to_bytes("\nendobj\n")
+    number = number + 1
+  start = len(out)
+  index = index + bytes([1] + four(start) + [0, 0])
+  id = file_id(out)
+  trailer = "/Type/XRef/Size " + to_string(number + 1) + "/W[1 4 2]/Root 1 0 R/Info 3 0 R/ID[<" + id + "><" + id + ">]"
+  out = out + to_bytes(to_string(number) + " 0 obj\n") + packed_stream(trailer, index)
+  return out + to_bytes("\nendobj\nstartxref\n" + to_string(start) + "\n%%EOF\n")
+
+fn object_packs(plain: List<String>) -> List<Bytes>
+  var out = []
+  var i = 0
+  while i < len(plain)
+    out = out + [object_pack(plain, i, min(i + 200, len(plain)))]
+    i = i + 200
+  return out
+
+fn object_pack(plain: List<String>, from: Int, to: Int) -> Bytes
+  var index = ""
+  var body = ""
+  var size = 0
+  var i = from
+  while i < to
+    index = index + to_string(i + 1) + " " + to_string(size) + " "
+    text = at(plain, i) + "\n"
+    body = body + text
+    size = size + len(to_bytes(text))
+    i = i + 1
+  return packed_stream("/Type/ObjStm/N " + to_string(to - from) + "/First " + to_string(len(to_bytes(index))), to_bytes(index + body))
+
+// Identyfikator z treści, więc ten sam dokument ma zawsze ten sam.
+fn file_id(data: Bytes) -> String
+  var out = ""
+  var i = 0
+  while i < 4
+    out = out + to_hex(bytes(four(checksum(slice(data, len(data) * i / 4, len(data) * (i + 1) / 4)))))
+    i = i + 1
+  return out
+
+// Mały profil sRGB: https://github.com/saucecontrol/Compact-ICC-Profiles, CC0.
+fn color_profile() -> Bytes
+  return bytes([
+    0, 0, 1, 154, 108, 99, 109, 115, 2, 16, 0, 0, 109, 110, 116, 114, 82, 71, 66, 32, 88, 89, 90, 32, 7, 226, 0, 3, 0, 20, 0, 9, 0,
+    14, 0, 29, 97, 99, 115, 112, 77, 83, 70, 84, 0, 0, 0, 0, 115, 97, 119, 115, 99, 116, 114, 108, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 246, 214, 0, 1, 0, 0, 0, 0, 211, 45, 104, 97, 110, 100, 235, 119, 31, 60, 170, 83, 81, 2, 233, 62, 40, 108, 145, 70, 174,
+    87, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 9, 100, 101, 115, 99, 0, 0, 0,
+    240, 0, 0, 0, 95, 119, 116, 112, 116, 0, 0, 1, 12, 0, 0, 0, 20, 114, 88, 89, 90, 0, 0, 1, 32, 0, 0, 0, 20, 103, 88, 89, 90, 0, 0,
+    1, 52, 0, 0, 0, 20, 98, 88, 89, 90, 0, 0, 1, 72, 0, 0, 0, 20, 114, 84, 82, 67, 0, 0, 1, 92, 0, 0, 0, 52, 103, 84, 82, 67, 0, 0, 1,
+    92, 0, 0, 0, 52, 98, 84, 82, 67, 0, 0, 1, 92, 0, 0, 0, 52, 99, 112, 114, 116, 0, 0, 1, 144, 0, 0, 0, 10, 100, 101, 115, 99, 0, 0,
+    0, 0, 0, 0, 0, 5, 110, 82, 71, 66, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 88, 89, 90, 32, 0, 0, 0, 0, 0, 0, 243, 84, 0, 1, 0, 0, 0,
+    1, 22, 201, 88, 89, 90, 32, 0, 0, 0, 0, 0, 0, 111, 160, 0, 0, 56, 242, 0, 0, 3, 143, 88, 89, 90, 32, 0, 0, 0, 0, 0, 0, 98, 150, 0,
+    0, 183, 137, 0, 0, 24, 218, 88, 89, 90, 32, 0, 0, 0, 0, 0, 0, 36, 160, 0, 0, 15, 133, 0, 0, 182, 196, 99, 117, 114, 118, 0, 0, 0,
+    0, 0, 0, 0, 20, 0, 0, 1, 7, 2, 181, 5, 107, 9, 54, 14, 80, 20, 177, 28, 128, 37, 200, 48, 161, 61, 25, 75, 64, 91, 39, 108, 219,
+    128, 107, 149, 227, 173, 80, 198, 194, 226, 49, 255, 255, 116, 101, 120, 116, 0, 0, 0, 0, 48, 0,
+  ])

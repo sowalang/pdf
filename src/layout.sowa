@@ -1,0 +1,96 @@
+desc Układanie bloków na stronach. Wszystkie wymiary są w setnych częściach punktu i liczą się od góry.
+
+type Kit
+  desc To, z czego składa się strony: fonty z użytymi znakami i obrazy.
+  regular: Ink
+  bold: Ink
+  images: List<Bitmap>
+  accent: Color
+
+type Strip
+  desc Jeden wiersz tekstu albo obraz. `base` to odległość linii pisma od `top`, a `node` to numer w drzewie znaczników albo -1.
+  top: Int
+  bottom: Int
+  base: Int
+  x: Int
+  width: Int
+  node: Int
+  look: Look
+
+type Look = Words(hex: String, bold: Bool, size: Int, color: Color, address: Address) | Drawing(image: Int)
+
+type Slab
+  desc
+    Poziomy pas strony: akapit, kolumny albo wiersz tabeli. `gap` to odstęp nad nim, a `keep` trzyma go na stronie z następnym.
+    `solid` dzieli się tylko wtedy, gdy jest wyższy od strony, a `header` to numer nagłówka tabeli do powtórzenia albo -1.
+  cells: List<List<Strip>>
+  height: Int
+  gap: Int
+  solid: Bool
+  keep: Bool
+  header: Int
+  rule: Rule
+  bookmark: Int
+  title: String
+
+type Rule = NoRule | ThinRule | AccentRule | NewPage
+
+type Node
+  desc Element drzewa znaczników, które czyta czytnik ekranu.
+  tag: String
+  parent: Int
+  extra: String
+
+type Draft
+  slabs: List<Slab>
+  nodes: List<Node>
+
+type Frame
+  desc Strona bez marginesów. `height` to miejsce na treść, już bez stopki.
+  page_width: Int
+  page_height: Int
+  margin: Int
+  width: Int
+  height: Int
+  footer: List<Strip>
+  page_numbers: Bool
+
+type Piece
+  desc Część pasa na jednej stronie: wiersze z dołem za `after` i najdalej na `stop`.
+  slab: Int
+  y: Int
+  start: Int
+  after: Int
+  stop: Int
+  repeated: Bool
+
+type Sheet
+  desc Strona gotowa do zapisu. `owners` to numery elementów drzewa dla kolejnych oznaczonych fragmentów.
+  content: String
+  owners: List<Int>
+  boxes: List<Box>
+
+type Box
+  desc Miejsce odsyłacza albo obrazu, liczone jak w PDF od lewego dolnego rogu.
+  node: Int
+  left: Int
+  bottom: Int
+  right: Int
+  top: Int
+  address: Address
+
+fn framed(page: Page, footer: String, page_numbers: Bool, kit: Kit) -> Frame
+
+fn drafted(blocks: List<Block>, frame: Frame, picture_ids: List<Int>, kit: Kit) -> Draft | TableTooWide
+  desc Element 0 drzewa to cały dokument. `picture_ids` to numery obrazów dla kolejnych miejsc, w których stoją.
+
+fn paginated(slabs: List<Slab>, body: Int) -> List<List<Piece>>
+
+fn sheets(pages: List<List<Piece>>, slabs: List<Slab>, frame: Frame, kit: Kit) -> List<Sheet>
+
+fn numbers_text(items: List<Int>) -> String
+  example numbers_text([1, -2]) == "1 -2"
+
+fn font_name(bold: Bool) -> String
+  desc Nazwa fontu w treści strony.
+  example font_name(true) == "/F1"

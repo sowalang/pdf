@@ -1,0 +1,352 @@
+fn read_font(file: Bytes) -> Face | FontProblem
+  version = u32(file, 0)
+  if version != 65536 && version != 1953658213
+    return NotTrueType
+  if u16(file, 4) > 200
+    return DamagedFont
+  head = font_table(file, "head")
+  hhea = font_table(file, "hhea")
+  maxp = font_table(file, "maxp")
+  hmtx = font_table(file, "hmtx")
+  loca = font_table(file, "loca")
+  outlines = font_table(file, "glyf")
+  rights = u16(font_table(file, "OS/2"), 8)
+  if len(outlines) == 0 || len(loca) == 0
+    return NotTrueType
+  // 2: osadzanie zabronione, 256: zakaz wycinania znaków, 512: wolno osadzać tylko obrazki.
+  if bit_and(rights, 14) == 2 || bit_and(rights, 768) != 0
+    return EmbeddingForbidden
+  count = u16(maxp, 4)
+  wide = u16(hhea, 34)
+  units = u16(head, 18) as Int(value >= 16 && value <= 16384) or return DamagedFont
+  if len(head) < 54 || len(hhea) < 36 || len(maxp) < 6 || count == 0 || wide == 0 || wide > count || len(hmtx) < wide * 2 + count * 2
+    return DamagedFont
+  var starts = []
+  var advances = []
+  var bearings = []
+  var last = 0
+  var i = 0
+  while i <= count
+    var start = 0
+    if u16(head, 50) == 0
+      start = u16(loca, i * 2) * 2
+    else
+      start = u32(loca, i * 4)
+    if start < last || start > len(outlines)
+      return DamagedFont
+    starts = starts + [start]
+    last = start
+    if i < count
+      advances = advances + [u16(hmtx, min(i, wide - 1) * 4)]
+      if i < wide
+        bearings = bearings + [i16(hmtx, i * 4 + 2)]
+      else
+        bearings = bearings + [i16(hmtx, wide * 2 + i * 2)]
+    i = i + 1
+  glyphs = read_codes(font_table(file, "cmap"), count) as List<Int> or return DamagedFont
+  var hints = []
+  for tag in ["cvt ", "fpgm", "prep"]
+    data = font_table(file, tag)
+    if len(data) > 0
+      hints = hints + [Hint(tag: tag, data: data)]
+  var capitals = i16(font_table(file, "OS/2"), 88)
+  if capitals <= 0
+    capitals = i16(hhea, 4) * 7 / 10
+  return Face(
+    name: read_name(font_table(file, "name")),
+    units: units,
+    ascent: i16(hhea, 4),
+    descent: 0 - i16(hhea, 6),
+    capitals: capitals,
+    box: [i16(head, 36), i16(head, 38), i16(head, 40), i16(head, 42)],
+    glyphs: glyphs,
+    advances: advances,
+    bearings: bearings,
+    starts: starts,
+    outlines: outlines,
+    base64: false,
+    head: head,
+    hhea: hhea,
+    maxp: maxp,
+    hints: hints,
+  )
+
+// Tabela z fontu albo nic, gdy jej nie ma lub wychodzi poza plik.
+fn font_table(file: Bytes, tag: String) -> Bytes
+  wanted = u32(to_bytes(tag), 0)
+  var i = 0
+  while i < u16(file, 4)
+    entry = 12 + i * 16
+    if u32(file, entry) == wanted
+      from = u32(file, entry + 8)
+      size = u32(file, entry + 12)
+      if from + size <= len(file)
+        return slice(file, from, from + size)
+    i = i + 1
+  return bytes([])
+
+// Nazwa fontu bez znaków, które w PDF coś znaczą.
+fn read_name(names: Bytes) -> String
+  texts = u16(names, 4)
+  var i = 0
+  while i < u16(names, 2)
+    entry = 6 + i * 12
+    if u16(names, entry + 6) == 6
+      var out = ""
+      var k = 0
+      while k < min(u16(names, entry + 8), 120)
+        code = u16(names, texts + u16(names, entry + 10) + k - 1) % 256
+        if is_digit(code) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || code == 45
+          out = out + char(code)
+        k = k + 1
+      if out != ""
+        return out
+    i = i + 1
+  return "Font"
+
+// Glif dla każdego kodu znaku z tabeli `cmap` w formacie 4.
+fn read_codes(cmap: Bytes, count: Int) -> List<Int> | NoCodes
+  var base = 0 - 1
+  var i = 0
+  while i < u16(cmap, 2)
+    platform = u16(cmap, 4 + i * 8)
+    encoding = u16(cmap, 6 + i * 8)
+    from = u32(cmap, 8 + i * 8)
+    if u16(cmap, from) == 4 && (platform == 0 || (platform == 3 && encoding == 1))
+      base = from
+    i = i + 1
+  if base < 0
+    return NoCodes
+  doubled = u16(cmap, base + 6)
+  ends = base + 14
+  firsts = ends + doubled + 2
+  var out = []
+  var k = 0
+  while k < doubled
+    first = u16(cmap, firsts + k)
+    last = u16(cmap, ends + k)
+    shift = u16(cmap, firsts + doubled + k)
+    offset_at = firsts + doubled * 2 + k
+    offset = u16(cmap, offset_at)
+    // Przedziały muszą rosnąć, więc pętla ma najwyżej 65 536 obrotów.
+    if first < len(out) || last < first
+      return NoCodes
+    while len(out) < first
+      out = out + [0]
+    while len(out) <= last
+      code = len(out)
+      var glyph = 0
+      if offset == 0
+        glyph = (code + shift) % 65536
+      else
+        glyph = u16(cmap, offset_at + offset + (code - first) * 2)
+        if glyph != 0
+          glyph = (glyph + shift) % 65536
+      if glyph >= count
+        glyph = 0
+      out = out + [glyph]
+    k = k + 2
+  return out
+
+fn has_glyph(face: Face, code: Int(value >= 0)) -> Bool
+  return glyph_of(face, code) != 0 && not needs_shaping(code)
+
+fn glyph_of(face: Face, code: Int) -> Int
+  glyphs = face.glyphs
+  if code < len(glyphs) && at(glyphs, code) != 0
+    return at(glyphs, code)
+  // Font bez spacji niełamliwej ma zwykłą.
+  if code == 160
+    return glyph_of(face, 32)
+  return 0
+
+// Znaki, których nie wystarczy położyć jeden za drugim: pisane od prawej, łączone w sylaby,
+// nakładane na poprzedni znak, sterujące kierunkiem, prywatne i sterujące.
+fn needs_shaping(code: Int) -> Bool
+  if code < 768
+    return code < 32 || (code >= 127 && code < 160)
+  ranges = [
+    [768, 879], [1155, 1161], [1424, 4255], [4352, 4607], [4957, 4959], [5888, 6319], [6400, 7247], [7376, 7423], [7616, 7679],
+    [8203, 8207], [8232, 8238], [8288, 8303], [8400, 8447], [11503, 11505], [11647, 11647], [11744, 11775], [12330, 12335], [12441, 12442],
+    [42607, 42621], [42654, 42655], [42736, 42737], [43008, 44031], [55216, 63743], [64285, 65055], [65056, 65071], [65136, 65279], [65520, 65535],
+  ]
+  for range in ranges
+    if code >= at(range, 0) && code <= at(range, 1)
+      return true
+  return false
+
+// Zarys glifu. We wbudowanym foncie jest w base64 i dekoduje się dopiero tutaj.
+fn outline(face: Face, glyph: Int) -> Bytes
+  from = at(face.starts, glyph)
+  to = at(face.starts, glyph + 1)
+  if not face.base64
+    return slice(face.outlines, from, to)
+  return from_base64(slice(face.outlines, from / 3 * 4, to / 3 * 4))
+
+fn from_base64(text: Bytes) -> Bytes
+  var out = bytes([])
+  var i = 0
+  while i + 3 < len(text)
+    n = sixbits(at(text, i)) * 262144 + sixbits(at(text, i + 1)) * 4096 + sixbits(at(text, i + 2)) * 64 + sixbits(at(text, i + 3))
+    out = out + bytes([shift_right(n, 16), bit_and(shift_right(n, 8), 255), bit_and(n, 255)])
+    i = i + 4
+  return out
+
+fn sixbits(c: Int) -> Int
+  if c >= 97
+    return c - 71
+  if c >= 65
+    return c - 65
+  if c >= 48
+    return c + 4
+  if c == 43
+    return 62
+  return 63
+
+// Miejsca w złożonym glifie, w których stoją numery jego części.
+fn part_places(glyph: Bytes) -> List<Int>
+  if u16(glyph, 0) < 32768
+    return []
+  var out = []
+  var i = 10
+  var more = true
+  while more && i + 4 <= len(glyph)
+    flags = u16(glyph, i)
+    out = out + [i + 2]
+    i = i + 6
+    if bit_and(flags, 1) != 0
+      i = i + 2
+    if bit_and(flags, 8) != 0
+      i = i + 2
+    if bit_and(flags, 64) != 0
+      i = i + 4
+    if bit_and(flags, 128) != 0
+      i = i + 8
+    more = bit_and(flags, 32) != 0
+  return out
+
+fn cut(face: Face, used: List<Int>) -> Ink
+  // Glif 0 to znak zastępczy i musi być w każdym foncie.
+  var order = [0]
+  var codes = [0]
+  var glyphs = []
+  for code in used
+    if has_glyph(face, max(code, 0))
+      while len(glyphs) < code
+        glyphs = glyphs + [0]
+      glyphs = glyphs + [len(order)]
+      order = order + [glyph_of(face, code)]
+      codes = codes + [code]
+  // Nowe numery części złożonych glifów. Każda część trafia na listę raz, więc pętla się kończy.
+  var places = empty_map()
+  var glyf = bytes([])
+  var loca = bytes([0, 0, 0, 0])
+  var hmtx = bytes([])
+  var widths = []
+  var hexes = []
+  var k = 0
+  while k < len(order)
+    old = at(order, k)
+    var shape = outline(face, old)
+    for place in part_places(shape)
+      part = min(u16(shape, place), len(face.advances) - 1)
+      if not has_key(places, part)
+        places = put(places, part, len(order))
+        order = order + [part]
+        codes = codes + [0]
+      number = get(places, part) as Int or 0
+      shape = replace_at(replace_at(shape, place, number / 256), place + 1, number % 256)
+    glyf = glyf + shape
+    while len(glyf) % 4 != 0
+      glyf = glyf + bytes([0])
+    loca = loca + bytes(four(len(glyf)))
+    advance = at(face.advances, old)
+    hmtx = hmtx + bytes(two(advance) + two(at(face.bearings, old)))
+    widths = widths + [scaled(advance, face.units)]
+    hexes = hexes + [to_hex(bytes(two(k)))]
+    k = k + 1
+  // Długie adresy w tabeli loca i zerowa suma kontrolna, którą liczy dopiero `assembled`.
+  head = slice(face.head, 0, 8) + bytes([0, 0, 0, 0]) + slice(face.head, 12, 50) + bytes([0, 1, 0, 0])
+  hhea = slice(face.hhea, 0, 34) + bytes(two(len(order)))
+  maxp = slice(face.maxp, 0, 4) + bytes(two(len(order))) + slice(face.maxp, 6, len(face.maxp))
+  file = assembled([
+    Hint(tag: "glyf", data: glyf),
+    Hint(tag: "head", data: head),
+    Hint(tag: "hhea", data: hhea),
+    Hint(tag: "hmtx", data: hmtx),
+    Hint(tag: "loca", data: loca),
+    Hint(tag: "maxp", data: maxp),
+  ], face.hints)
+  return Ink(
+    name: subset_tag(checksum(file)) + "+" + face.name,
+    ascent: scaled(face.ascent, face.units),
+    descent: scaled(face.descent, face.units),
+    capitals: scaled(face.capitals, face.units),
+    box: face.box.map(x => scaled(x, face.units)),
+    glyphs: glyphs,
+    codes: codes,
+    widths: widths,
+    hexes: hexes,
+    file: file,
+  )
+
+// Wymiar w tysięcznych częściach rozmiaru pisma, zaokrąglony.
+fn scaled(size: Int, units: Int) -> Int
+  if size < 0
+    return 0 - scaled(0 - size, units)
+  return (size * 2000 + units) / (units * 2)
+
+// Sześć wielkich liter, które w PDF znaczą „to tylko część fontu”.
+fn subset_tag(sum: Int) -> String
+  var out = ""
+  var rest = sum
+  while len(out) < 6
+    out = out + char(65 + rest % 26)
+    rest = rest / 26
+  return out
+
+// Plik TrueType z tabel. Nazwy tabel w spisie muszą iść po kolei alfabetycznie.
+fn assembled(tables: List<Hint>, hints: List<Hint>) -> Bytes
+  var all = []
+  for hint in hints
+    if hint.tag != "prep"
+      all = all + [hint]
+  all = all + tables
+  for hint in hints
+    if hint.tag == "prep"
+      all = all + [hint]
+  count = len(all)
+  var power = 1
+  var log = 0
+  while power * 2 <= count
+    power = power * 2
+    log = log + 1
+  var index = bytes([0, 1, 0, 0] + two(count) + two(power * 16) + two(log) + two(count * 16 - power * 16))
+  var data = bytes([])
+  var head_at = 0
+  start = 12 + count * 16
+  for entry in all
+    if entry.tag == "head"
+      head_at = start + len(data)
+    index = index + to_bytes(entry.tag) + bytes(four(word_sum(entry.data)) + four(start + len(data)) + four(len(entry.data)))
+    data = data + entry.data
+    while len(data) % 4 != 0
+      data = data + bytes([0])
+  file = index + data
+  // 0xB1B0AFBA minus suma całego pliku.
+  adjustment = (2981146554 + 4294967296 - word_sum(file)) % 4294967296
+  return slice(file, 0, head_at + 8) + bytes(four(adjustment)) + slice(file, head_at + 12, len(file))
+
+fn word_sum(data: Bytes) -> Int
+  var sum = 0
+  var i = 0
+  while i + 3 < len(data)
+    sum = (sum + at(data, i) * 16777216 + at(data, i + 1) * 65536 + at(data, i + 2) * 256 + at(data, i + 3)) % 4294967296
+    i = i + 4
+  var rest = 0
+  var scale = 16777216
+  while i < len(data)
+    rest = rest + at(data, i) * scale
+    scale = scale / 256
+    i = i + 1
+  return (sum + rest) % 4294967296

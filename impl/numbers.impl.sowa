@@ -1,0 +1,24 @@
+fn u16(b: Bytes, i: Int) -> Int
+  if i < 0 || i + 1 >= len(b)
+    return 0
+  return at(b, i) * 256 + at(b, i + 1)
+
+fn i16(b: Bytes, i: Int) -> Int
+  n = u16(b, i)
+  if n >= 32768
+    return n - 65536
+  return n
+
+fn u32(b: Bytes, i: Int) -> Int
+  return u16(b, i) * 65536 + u16(b, i + 2)
+
+fn two(n: Int) -> List<Int>
+  m = (n % 65536 + 65536) % 65536
+  return [m / 256, m % 256]
+
+fn four(n: Int) -> List<Int>
+  m = (n % 4294967296 + 4294967296) % 4294967296
+  return [m / 16777216, m / 65536 % 256, m / 256 % 256, m % 256]
+
+fn is_digit(code: Int) -> Bool
+  return code >= 48 && code <= 57

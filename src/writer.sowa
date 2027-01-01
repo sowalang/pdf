@@ -1,0 +1,18 @@
+desc Zapis gotowych stron do pliku PDF.
+
+type Bookmark
+  desc Zakładka. `y` liczy się od dołu strony w setnych częściach punktu.
+  level: Int
+  title: String
+  page: Int
+  y: Int
+
+fn text_hex(text: String) -> String
+  desc Tekst w UTF-16 zapisany szesnastkowo. Taki zapis nie pozwala treści wyjść poza swoje miejsce w pliku.
+  example text_hex("Aż") == "FEFF0041017C"
+
+fn escaped(text: String) -> String
+  desc Tekst do XML. Znaki sterujące zamienia na spacje.
+  example escaped("a<b & \"c\"") == "a&lt;b &amp; &quot;c&quot;"
+
+fn written_file(document: Document, frame: Frame, sheets: List<Sheet>, nodes: List<Node>, bookmarks: List<Bookmark>, kit: Kit) -> Bytes

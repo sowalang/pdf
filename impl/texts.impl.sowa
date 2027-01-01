@@ -1,0 +1,146 @@
+fn code_points(text: String) -> List<Int>
+  return glued(characters(text))
+
+fn characters(text: String) -> List<Int>
+  b = to_bytes(text)
+  var out = []
+  var i = 0
+  while i < len(b)
+    first = at(b, i)
+    if first < 128
+      if first == 9
+        out = out + [32]
+      else
+        if first != 13
+          out = out + [first]
+      i = i + 1
+    else
+      var code = 0
+      if first < 224
+        code = (first - 192) * 64 + at(b, i + 1) - 128
+        i = i + 2
+      else
+        if first < 240
+          code = (first - 224) * 4096 + (at(b, i + 1) - 128) * 64 + at(b, i + 2) - 128
+          i = i + 3
+        else
+          code = (first - 240) * 262144 + (at(b, i + 1) - 128) * 4096 + (at(b, i + 2) - 128) * 64 + at(b, i + 3) - 128
+          i = i + 4
+      if code == 8232 || code == 8233
+        out = out + [10]
+      else
+        // Miękki łącznik, spacja o zerowej szerokości i znacznik kolejności bajtów.
+        if code != 173 && code != 8203 && code != 65279
+          letter = joined(out, code)
+          if letter == 0
+            out = out + [code]
+          else
+            out = replace_at(out, len(out) - 1, letter)
+  return out
+
+// Litera z ostatniego znaku i znaku, który się na niego nakłada. Tak zapisuje „ó” np. macOS w nazwach plików.
+fn joined(codes: List<Int>, mark: Int) -> Int
+  if mark < 768 || mark > 879 || len(codes) == 0
+    return 0
+  letter = at(codes, len(codes) - 1)
+  all = accents()
+  var i = 0
+  while i + 2 < len(all)
+    if at(all, i) == letter && at(all, i + 1) == mark
+      return at(all, i + 2)
+    i = i + 3
+  return 0
+
+// Zamienia spacje, na których wiersz nie powinien się dzielić, na niełamliwe.
+fn glued(codes: List<Int>) -> List<Int>
+  var out = codes
+  var i = 1
+  while i < len(codes) - 1
+    if at(codes, i) == 32
+      before = at(codes, i - 1)
+      after = at(codes, i + 1)
+      lonely = is_letter(before) && after != 32 && (i == 1 || at(out, i - 2) == 32 || at(out, i - 2) == 160 || at(out, i - 2) == 10)
+      if lonely || (is_digit(before) && is_digit(after) && thousands(codes, i + 1))
+        out = replace_at(out, i, 160)
+    i = i + 1
+  return out
+
+fn is_letter(code: Int) -> Bool
+  return (code >= 97 && code <= 122) || (code >= 65 && code <= 90) || code >= 192
+
+// Dokładnie trzy cyfry, czyli dalszy ciąg liczby, a nie grupa cyfr z numeru konta.
+fn thousands(codes: List<Int>, from: Int) -> Bool
+  if from + 2 >= len(codes) || not is_digit(at(codes, from + 1)) || not is_digit(at(codes, from + 2))
+    return false
+  return from + 3 == len(codes) || not is_digit(at(codes, from + 3))
+
+fn wrapped(codes: List<Int>, ink: Ink, room: Int(value >= 1)) -> List<Row>
+  glyphs = ink.glyphs
+  widths = ink.widths
+  var out = []
+  var start = 0
+  var width = 0
+  // Ostatnie miejsce, w którym można podzielić wiersz: gdzie zaczyna się następny i jaki szeroki jest ten.
+  var next = 0
+  var width_before = 0
+  var width_through = 0
+  var i = 0
+  while i < len(codes)
+    code = at(codes, i)
+    if code == 10
+      out = out + [Row(from: start, to: i, width: width)]
+      start = i + 1
+      next = start
+      width = 0
+    else
+      step = at(widths, at(glyphs, code))
+      if width + step > room && code != 32 && i > start
+        if next > start
+          out = out + [Row(from: start, to: next, width: width_before)]
+          start = next
+          width = width - width_through
+        // Słowo dłuższe niż cały wiersz dzieli się między dwoma znakami.
+        if width + step > room && i > start
+          out = out + [Row(from: start, to: i, width: width)]
+          start = i
+          next = i
+          width = 0
+      if code == 32
+        // Kilka spacji obok siebie: szerokość wiersza kończy się przed pierwszą.
+        if next != i || i == start
+          width_before = width
+        next = i + 1
+        width_through = width + step
+      if code == 45 && i > start && i + 1 < len(codes) && is_letter(at(codes, i - 1)) && is_letter(at(codes, i + 1)) && width + step <= room
+        next = i + 1
+        width_before = width + step
+        width_through = width + step
+      width = width + step
+    i = i + 1
+  return out + [Row(from: start, to: len(codes), width: width)]
+
+fn natural_width(codes: List<Int>, ink: Ink) -> Int
+  glyphs = ink.glyphs
+  widths = ink.widths
+  var longest = 0
+  var width = 0
+  for code in codes
+    if code == 10
+      longest = max(longest, width)
+      width = 0
+    else
+      width = width + at(widths, at(glyphs, code))
+  return max(longest, width)
+
+fn word_width(codes: List<Int>, ink: Ink) -> Int
+  glyphs = ink.glyphs
+  widths = ink.widths
+  var longest = 0
+  var width = 0
+  for code in codes
+    if code == 10 || code == 32
+      longest = max(longest, width)
+      width = 0
+    else
+      width = width + at(widths, at(glyphs, code))
+  return max(longest, width)

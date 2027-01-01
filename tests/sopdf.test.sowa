@@ -1,0 +1,93 @@
+fn contents(file: Bytes) -> String
+  desc Tekstowa część pliku po rozpakowaniu strumieni. Fontów i obrazów w niej nie ma.
+  var out = ""
+  var i = 7
+  while i < len(file)
+    if slice(file, i - 7, i) == to_bytes("stream\n")
+      match unpack(slice(file, i, len(file)), 10000000)
+        Unpacked part =>
+          match to_text(part.data)
+            String text => out = out + text + "\n"
+            _ => out = out + "binarne\n"
+          i = i + part.used
+        _ => i = i + 1
+    else
+      i = i + 1
+  return out
+
+fn occurrences(text: String, part: String) -> Int
+  return len(split(text, part)) - 1
+
+fn white_png() -> Bytes
+  desc Obraz PNG 2 × 1: biały i czerwony punkt.
+  pixels = compress(bytes([0, 255, 255, 255, 255, 0, 0]))
+  return png([0, 0, 0, 2, 0, 0, 0, 1, 8, 2, 0, 0, 0], pixels)
+
+fn png(header: List<Int>, pixels: Bytes) -> Bytes
+  return bytes([137, 80, 78, 71, 13, 10, 26, 10]) + chunk("IHDR", bytes(header)) + chunk("IDAT", pixels) + chunk("IEND", bytes([]))
+
+fn chunk(name: String, data: Bytes) -> Bytes
+  desc Suma kontrolna to zera, bo biblioteka jej nie czyta.
+  return bytes(four(len(data))) + to_bytes(name) + data + bytes([0, 0, 0, 0])
+
+fn render(document: Document) -> Bytes | RenderError
+  example render(document("Pusty", "pl", [])) is Bytes
+  example render(document("T", "pl", [paragraph("")])) is Bytes
+  example render(document("T", "pl", [PageBreak, PageBreak])) is Bytes
+  example render(document("T", "pl", [paragraph("a 😀")])) == MissingCharacter(character: "😀")
+  example render(document("T", "pl", [heading("مرحبا")])) is MissingCharacter
+  example render(document("T", "pl", [paragraph("a" + char(0))])) is MissingCharacter
+  example render(document("T", "pl", [paragraph("a" + char(8238) + "b")])) is MissingCharacter
+  example render(document("T", "pl", [table([column("A")], [["x"], []])])) == WrongRow(row: 2, cells: 0)
+  example render(document("T", "pl", [table([column("A")], [["x"]]) with totals: [["x", "y"]]])) == WrongRow(row: 2, cells: 2)
+  example render(document("T", "pl", [picture(to_bytes("GIF89a"), "Logo", 30)])) == BadPicture(description: "Logo", problem: UnknownFormat)
+  example render(document("T", "pl", []) with fonts: OwnFonts(regular: to_bytes("x"), bold: to_bytes("y"))) == BadFont(problem: NotTrueType)
+
+fn printable(text: String, fonts: Fonts) -> String
+  example printable("a\nb\tc", NotoSans) == "a\nb c"
+  example printable("x", OwnFonts(regular: bytes([]), bold: bytes([]))) == "x"
+
+test Ten sam dokument daje ten sam plik
+  d = document("Umowa", "pl", [heading("Umowa"), picture(white_png(), "Logo", 20), paragraph("Treść")])
+  render(d) == render(d)
+
+test Treść od użytkownika nie dopisze niczego do pliku
+  evil = "x) Tj ET endstream endobj <</S/JavaScript/JS(app.alert(1))>> <script>"
+  file = try render(document(evil, "pl", [heading(evil), paragraph(evil), table([column(evil)], [[evil]])]))
+  text = contents(file)
+  occurrences(text, "JavaScript/JS") == 0
+  occurrences(text, "<script>") == 0
+  occurrences(text, "endobj") == 0
+
+test Odsyłacz ma adres i opis
+  file = try render(document("T", "pl", [link("Strona", "https://example.com/a(b)"), paragraph("Bez odsyłacza")]))
+  text = contents(file)
+  occurrences(text, "/Subtype/Link") == 1
+  occurrences(text, "/URI") > 0
+
+test Każda strona i każdy element treści trafia do pliku raz
+  var rows = []
+  while len(rows) < 200
+    rows = rows + [[to_string(len(rows) + 1), "Usługa"]]
+  sums = table([numbers("Nr"), column("Nazwa")], rows) with totals: [["200", "Razem"]]
+  file = try render(document("T", "pl", [heading("Spis"), sums]))
+  text = contents(file)
+  // Nagłówek powtórzony na kolejnych stronach jest dla czytnika ekranu ozdobą, więc w drzewie stoi raz.
+  occurrences(text, "/S/TH") == 2
+  occurrences(text, "/S/TR") == 202
+  occurrences(text, "/S/TD") == 402
+  occurrences(text, "/Type/Page/") > 3
+
+test Ten sam obraz w dwóch miejscach zajmuje miejsce raz
+  one = picture(white_png(), "Logo", 20)
+  first = try render(document("T", "pl", [one]))
+  second = try render(document("T", "pl", [one, one]))
+  len(second) - len(first) < 300
+
+test Za wąska strona na tabelę to błąd
+  var columns = []
+  var cells = []
+  while len(columns) < 200
+    columns = columns + [column("K" + to_string(len(columns)))]
+    cells = cells + ["x"]
+  render(document("T", "pl", [table(columns, [cells])])) == TableTooWide

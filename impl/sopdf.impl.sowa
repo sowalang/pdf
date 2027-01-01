@@ -1,0 +1,194 @@
+fn document(title: String(matches(value, "[^ ]")), language: String(matches(value, "^[a-z]{2}(-[A-Z]{2})?$")), blocks: List<Block>) -> Document
+  page = Page(size: A4, landscape: false, margin: 20)
+  return Document(title: title, language: language, page: page, footer: "", page_numbers: true, fonts: NotoSans, accent: "#1f3a5f", blocks: blocks)
+
+fn heading(text: String) -> Heading
+  return Heading(text: text, level: 1)
+
+fn paragraph(text: String) -> Paragraph
+  return Paragraph(text: text, size: 10, bold: false, align: Left, color: "#000000", link: "")
+
+fn link(text: String, address: Address) -> Paragraph
+  return paragraph(text) with color: "#1a56db", link: address
+
+fn table(columns: List<Column>(len(value) >= 1), rows: List<List<String>>) -> Table
+  return Table(columns: columns, rows: rows, totals: [], size: 9)
+
+fn column(title: String) -> Column
+  return Column(title: title, align: Left)
+
+fn numbers(title: String) -> Column
+  return Column(title: title, align: Right)
+
+fn picture(image: Bytes, description: String, width: Int(value >= 1 && value <= 1000)) -> Picture
+  return Picture(image: image, description: description, width: width, align: Left)
+
+fn render(document: Document) -> Bytes | RenderError
+  blocks = try checked_rows(document.blocks)
+  faces = try read_faces(document.fonts)
+  light_codes = try used_codes(texts_in(document, false), faces.regular)
+  bold_codes = try used_codes(texts_in(document, true), faces.bold)
+  album = try read_pictures(blocks)
+  kit = Kit(regular: cut(faces.regular, light_codes), bold: cut(faces.bold, bold_codes), images: album.images, accent: document.accent)
+  frame = framed(document.page, document.footer, document.page_numbers, kit)
+  draft = try drafted(blocks, frame, album.ids, kit)
+  pages = paginated(draft.slabs, frame.height)
+  return written_file(document, frame, sheets(pages, draft.slabs, frame, kit), draft.nodes, bookmarks(pages, draft.slabs, frame), kit)
+
+fn checked_rows(blocks: List<Block>) -> List<Block> | RenderError
+  var number = 0
+  for block in blocks
+    match block
+      Table t =>
+        number = 1
+        for row in t.rows + t.totals
+          if len(row) != len(t.columns)
+            return WrongRow(row: number, cells: len(row))
+          number = number + 1
+      _ => number = 0
+  return blocks
+
+type Faces
+  regular: Face
+  bold: Face
+
+fn read_faces(fonts: Fonts) -> Faces | RenderError
+  match fonts
+    NotoSans => return Faces(regular: noto(false), bold: noto(true))
+    OwnFonts own =>
+      regular = read_font(own.regular)
+      bold = read_font(own.bold)
+      match regular
+        FontProblem problem => return BadFont(problem: problem)
+        Face first =>
+          match bold
+            FontProblem other => return BadFont(problem: other)
+            Face second => return Faces(regular: first, bold: second)
+
+// Teksty składane zwykłą odmianą fontu albo pogrubioną.
+fn texts_in(document: Document, bold: Bool) -> List<String>
+  var out = []
+  if not bold
+    out = [document.footer]
+    if document.page_numbers
+      out = out + ["0123456789 /"]
+  for block in document.blocks
+    match block
+      Heading h =>
+        if bold
+          out = out + [h.text]
+      Paragraph p => out = out + item_texts(p, bold)
+      Columns c =>
+        for items in c.columns
+          for item in items
+            out = out + item_texts(item, bold)
+      Table t =>
+        if bold
+          for c in t.columns
+            out = out + [c.title]
+          for row in t.totals
+            out = out + row
+        else
+          for row in t.rows
+            out = out + row
+      _ => out = out + []
+  return out
+
+fn item_texts(item: Item, bold: Bool) -> List<String>
+  match item
+    Paragraph p =>
+      if p.bold == bold
+        return [p.text]
+      return []
+    _ => return []
+
+// Kody użytych znaków, po kolei, albo pierwszy znak, którego nie da się złożyć.
+fn used_codes(texts: List<String>, face: Face) -> List<Int> | RenderError
+  var seen = bytes([0])
+  while len(seen) < 65536
+    seen = seen + seen
+  for text in texts
+    for code in code_points(text)
+      if code >= 65536
+        return MissingCharacter(character: char(code))
+      if at(seen, code) == 0
+        if code != 10 && not has_glyph(face, max(code, 0))
+          return MissingCharacter(character: char(code))
+        seen = replace_at(seen, code, 1)
+  var out = []
+  var k = 0
+  while k < 65536
+    if at(seen, k) == 1 && k != 10
+      out = out + [k]
+    k = k + 1
+  return out
+
+type Album
+  desc Obrazy bez powtórzeń i numer obrazu dla każdego miejsca, w którym stoi.
+  images: List<Bitmap>
+  ids: List<Int>
+
+fn read_pictures(blocks: List<Block>) -> Album | RenderError
+  var pictures = []
+  for block in blocks
+    match block
+      Picture p => pictures = pictures + [p]
+      Columns c =>
+        for items in c.columns
+          for item in items
+            match item
+              Picture p => pictures = pictures + [p]
+              _ => pictures = pictures + []
+      _ => pictures = pictures + []
+  var different = []
+  var ids = []
+  for p in pictures
+    var id = 0
+    while id < len(different) && at(different, id).image != p.image
+      id = id + 1
+    if id == len(different)
+      different = different + [p]
+    ids = ids + [id]
+  var images = []
+  for found in all_read(different)
+    match found
+      Bitmap b => images = images + [b]
+      BadPicture bad => return bad
+  return Album(images: images, ids: ids)
+
+// Rozpakowanie obrazów to droga praca, więc osobna pętla dzieli ją między rdzenie.
+fn all_read(pictures: List<Picture>) -> List<Bitmap | BadPicture>
+  var out = []
+  for p in pictures
+    out = out + [read_picture(p)]
+  return out
+
+fn read_picture(p: Picture) -> Bitmap | BadPicture
+  found = read_image(p.image)
+  match found
+    Bitmap b => return b
+    PictureProblem problem => return BadPicture(description: p.description, problem: problem)
+
+fn bookmarks(pages: List<List<Piece>>, slabs: List<Slab>, frame: Frame) -> List<Bookmark>
+  var out = []
+  var page = 0
+  for pieces in pages
+    for piece in pieces
+      slab = at(slabs, piece.slab)
+      if slab.bookmark > 0 && piece.after < 0
+        out = out + [Bookmark(level: slab.bookmark, title: slab.title, page: page, y: frame.page_height - frame.margin - piece.y)]
+    page = page + 1
+  return out
+
+fn printable(text: String, fonts: Fonts) -> String
+  match read_faces(fonts)
+    Faces faces =>
+      var out = ""
+      for code in characters(text)
+        if code == 10 || (code < 65536 && has_glyph(faces.regular, max(code, 0)) && has_glyph(faces.bold, max(code, 0)))
+          out = out + char(code)
+        else
+          out = out + "?"
+      return out
+    // Zły font i tak zatrzyma `render` z błędem `BadFont`.
+    _ => return text

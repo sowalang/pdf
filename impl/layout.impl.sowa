@@ -1,0 +1,656 @@
+type Pen
+  bold: Bool
+  size: Int
+  color: Color
+  align: Align
+  address: Address
+
+type Place
+  x: Int
+  room: Int
+  top: Int
+  node: Int
+
+fn millimeters(n: Int) -> Int
+  return n * 7200 * 10 / 254
+
+fn framed(page: Page, footer: String, page_numbers: Bool, kit: Kit) -> Frame
+  var width = 59528
+  var height = 84189
+  if page.size == A5
+    width = 41953
+    height = 59528
+  if page.size == Letter
+    width = 61200
+    height = 79200
+  if page.landscape
+    short = width
+    width = height
+    height = short
+  margin = millimeters(page.margin)
+  room = width - 2 * margin
+  var lines = []
+  if trim(footer) != ""
+    pen = Pen(bold: false, size: 8, color: "#666666", align: Left, address: "")
+    lines = written(footer, pen, Place(x: 0, room: room - 6000, top: 0, node: -1), kit)
+  var taken = bottom_of(lines)
+  if page_numbers
+    taken = max(taken, line_height(kit.regular, 8))
+  if taken > 0
+    taken = taken + 1000
+  return Frame(page_width: width, page_height: height, margin: margin, width: room, height: height - 2 * margin - taken, footer: lines, page_numbers: page_numbers)
+
+fn bottom_of(strips: List<Strip>) -> Int
+  if len(strips) == 0
+    return 0
+  return at(strips, len(strips) - 1).bottom
+
+fn ink_of(kit: Kit, bold: Bool) -> Ink
+  if bold
+    return kit.bold
+  return kit.regular
+
+// Wysokość wiersza: od 1,2 do 1,6 rozmiaru pisma, zależnie od fontu.
+fn line_height(ink: Ink, size: Int) -> Int
+  return max(1200, min(1600, ink.ascent + ink.descent)) * size / 10
+
+fn written(text: String, pen: Pen, place: Place, kit: Kit) -> List<Strip>
+  ink = ink_of(kit, pen.bold)
+  codes = code_points(text)
+  height = line_height(ink, pen.size)
+  base = (height - (ink.ascent + ink.descent) * pen.size / 10) / 2 + ink.ascent * pen.size / 10
+  glyphs = ink.glyphs
+  hexes = ink.hexes
+  var out = []
+  var top = place.top
+  for row in wrapped(codes, ink, max(1, place.room * 10 / pen.size))
+    width = row.width * pen.size / 10
+    var hex = ""
+    var i = row.from
+    while i < row.to
+      hex = hex + at(hexes, at(glyphs, at(codes, i)))
+      i = i + 1
+    words = Words(hex: hex, bold: pen.bold, size: pen.size, color: pen.color, address: pen.address)
+    x = place.x + shifted(place.room - width, pen.align)
+    out = out + [Strip(top: top, bottom: top + height, base: base, x: x, width: width, node: place.node, look: words)]
+    top = top + height
+  return out
+
+// Przesunięcie w prawo, gdy zostaje tyle wolnego miejsca.
+fn shifted(free: Int, align: Align) -> Int
+  if free <= 0 || align == Left
+    return 0
+  if align == Right
+    return free
+  return free / 2
+
+// Ile elementów drzewa i obrazów zajmuje blok.
+fn nodes_in(block: Block) -> Int
+  match block
+    Heading => return 1
+    Paragraph p => return nodes_of_item(p)
+    Picture p => return nodes_of_item(p)
+    Table t => return 1 + (1 + len(t.rows) + len(t.totals)) * (1 + len(t.columns))
+    Columns c =>
+      var count = 0
+      for items in c.columns
+        for item in items
+          count = count + nodes_of_item(item)
+      return count
+    _ => return 0
+
+fn nodes_of_item(item: Item) -> Int
+  match item
+    Paragraph p =>
+      if p.link == ""
+        return 1
+      return 2
+    Picture p =>
+      if trim(p.description) == ""
+        return 0
+      return 1
+
+fn pictures_in(block: Block) -> Int
+  match block
+    Picture => return 1
+    Columns c =>
+      var count = 0
+      for items in c.columns
+        for item in items
+          if item is Picture
+            count = count + 1
+      return count
+    _ => return 0
+
+fn drafted(blocks: List<Block>, frame: Frame, picture_ids: List<Int>, kit: Kit) -> Draft | TableTooWide
+  // Numery liczone z góry, żeby bloki dało się układać niezależnie od siebie.
+  var first_nodes = []
+  var first_pictures = []
+  var tags = []
+  var node = 1
+  var picture_at = 0
+  var level = 0
+  for block in blocks
+    first_nodes = first_nodes + [node]
+    first_pictures = first_pictures + [picture_at]
+    node = node + nodes_in(block)
+    picture_at = picture_at + pictures_in(block)
+    // Czytnik ekranu wymaga, żeby po H1 szło najwyżej H2. Wygląd nagłówka się nie zmienia.
+    if block is Heading
+      level = min(heading_level(block), level + 1)
+    tags = tags + [level]
+  var drafts = []
+  var i = 0
+  while i < len(blocks)
+    drafts = drafts + [draft(at(blocks, i), at(tags, i), at(first_nodes, i), at(first_pictures, i), frame, picture_ids, kit)]
+    i = i + 1
+  var slabs = []
+  var nodes = [Node(tag: "Document", parent: -1, extra: "")]
+  for made in drafts
+    match made
+      TableTooWide => return TableTooWide
+      Draft d =>
+        offset = len(slabs)
+        for slab in d.slabs
+          if slab.header >= 0
+            slabs = slabs + [slab with header: slab.header + offset]
+          else
+            slabs = slabs + [slab]
+        nodes = nodes + d.nodes
+  return Draft(slabs: slabs, nodes: nodes)
+
+fn heading_level(block: Block) -> Int
+  match block
+    Heading h => return h.level
+    _ => return 0
+
+fn plain_slab(cells: List<List<Strip>>, gap: Int) -> Slab
+  var height = 0
+  for cell in cells
+    height = max(height, bottom_of(cell))
+  return Slab(cells: cells, height: height, gap: gap, solid: true, keep: false, header: -1, rule: NoRule, bookmark: 0, title: "")
+
+fn draft(block: Block, level: Int, node: Int, picture_at: Int, frame: Frame, picture_ids: List<Int>, kit: Kit) -> Draft | TableTooWide
+  place = Place(x: 0, room: frame.width, top: 0, node: node)
+  match block
+    Heading h =>
+      pen = Pen(bold: true, size: heading_size(h.level), color: kit.accent, align: Left, address: "")
+      slab = plain_slab([written(h.text, pen, place, kit)], heading_gap(h.level)) with keep: true, bookmark: level, title: h.text
+      return Draft(slabs: [slab], nodes: [Node(tag: "H" + to_string(level), parent: 0, extra: "")])
+    Paragraph p => return Draft(slabs: [plain_slab([item_strips(p, place, frame, 0, kit)], 500) with solid: false], nodes: item_nodes(p))
+    Picture p => return Draft(slabs: [plain_slab([item_strips(p, place, frame, at(picture_ids, picture_at), kit)], 800)], nodes: item_nodes(p))
+    Table t => return table_draft(t, node, frame.width, kit)
+    Columns c => return columns_draft(c, node, picture_at, frame, picture_ids, kit)
+    Line => return Draft(slabs: [plain_slab([], 800) with height: 100, rule: ThinRule], nodes: [])
+    Space s => return Draft(slabs: [plain_slab([], 0) with height: min(s.points * 100, frame.height)], nodes: [])
+    PageBreak => return Draft(slabs: [plain_slab([], 0) with rule: NewPage], nodes: [])
+
+fn heading_size(level: Int) -> Int
+  if level == 1
+    return 20
+  if level == 2
+    return 14
+  return 11
+
+fn heading_gap(level: Int) -> Int
+  if level == 1
+    return 1800
+  if level == 2
+    return 1500
+  return 1100
+
+fn item_nodes(item: Item) -> List<Node>
+  return item_nodes_from(item, 0)
+
+// `node` to numer pierwszego elementu, potrzebny tylko przy odsyłaczu, który stoi wewnątrz akapitu.
+fn item_nodes_from(item: Item, node: Int) -> List<Node>
+  match item
+    Paragraph p =>
+      if p.link == ""
+        return [Node(tag: "P", parent: 0, extra: "")]
+      return [Node(tag: "P", parent: 0, extra: ""), Node(tag: "Link", parent: node, extra: "")]
+    Picture p =>
+      if trim(p.description) == ""
+        return []
+      return [Node(tag: "Figure", parent: 0, extra: "/Alt<" + text_hex(p.description) + ">")]
+
+fn item_strips(item: Item, place: Place, frame: Frame, image: Int, kit: Kit) -> List<Strip>
+  match item
+    Paragraph p =>
+      pen = Pen(bold: p.bold, size: p.size, color: p.color, align: p.align, address: p.link)
+      if p.link == ""
+        return written(p.text, pen, place, kit)
+      return written(p.text, pen, place with node: place.node + 1, kit)
+    Picture p =>
+      bitmap = at(kit.images, image)
+      var across = bitmap.width
+      var down = bitmap.height
+      if bitmap.turn >= 5
+        across = bitmap.height
+        down = bitmap.width
+      var width = min(millimeters(p.width), place.room)
+      var height = max(1, width * down / across)
+      if height > frame.height
+        height = frame.height
+        width = max(1, height * across / down)
+      var node = place.node
+      if trim(p.description) == ""
+        node = -1
+      x = place.x + shifted(place.room - width, p.align)
+      return [Strip(top: place.top, bottom: place.top + height, base: height, x: x, width: width, node: node, look: Drawing(image: image))]
+
+fn columns_draft(c: Columns, first_node: Int, first_picture: Int, frame: Frame, picture_ids: List<Int>, kit: Kit) -> Draft
+  space = 1600
+  count = len(c.columns)
+  room = (frame.width - space * (count - 1)) / count
+  var cells = []
+  var nodes = []
+  var picture_at = first_picture
+  var x = 0
+  for items in c.columns
+    var strips = []
+    for item in items
+      var image = 0
+      if item is Picture
+        image = at(picture_ids, picture_at)
+        picture_at = picture_at + 1
+      var top = bottom_of(strips)
+      if top > 0
+        top = top + 300
+      place = Place(x: x, room: room, top: top, node: first_node + len(nodes))
+      nodes = nodes + item_nodes_from(item, first_node + len(nodes))
+      strips = strips + item_strips(item, place, frame, image, kit)
+    cells = cells + [strips]
+    x = x + room + space
+  return Draft(slabs: [plain_slab(cells, 800)], nodes: nodes)
+
+fn table_draft(t: Table, node: Int, width: Int, kit: Kit) -> Draft | TableTooWide
+  space = 1000
+  count = len(t.columns)
+  widths = column_widths(t, width - space * (count - 1), kit) as List<Int> or return TableTooWide
+  titles = t.columns.map(c => c.title)
+  aligns = t.columns.map(c => c.align)
+  head = Pen(bold: true, size: t.size, color: kit.accent, align: Left, address: "")
+  body = Pen(bold: false, size: t.size, color: "#000000", align: Left, address: "")
+  strong = body with bold: true
+  top = row_slab(titles, aligns, widths, head, node + 1, kit) with gap: 1000, keep: true, rule: AccentRule, header: -1
+  var rows = row_slabs(t.rows, aligns, widths, body, node + 2 + count, kit)
+  totals = row_slabs(t.totals, aligns, widths, strong, node + 2 + count + len(t.rows) * (1 + count), kit)
+  // Suma bez żadnego wiersza nad sobą byłaby na nowej stronie niezrozumiała.
+  if len(rows) > 0 && len(totals) > 0
+    rows = replace_at(rows, len(rows) - 1, at(rows, len(rows) - 1) with keep: true)
+  var nodes = [Node(tag: "Table", parent: 0, extra: "")]
+  var i = 0
+  while i < 1 + len(t.rows) + len(t.totals)
+    line = node + len(nodes)
+    nodes = nodes + [Node(tag: "TR", parent: node, extra: "")]
+    var k = 0
+    while k < count
+      if i == 0
+        nodes = nodes + [Node(tag: "TH", parent: line, extra: "/A<</O/Table/Scope/Column>>")]
+      else
+        nodes = nodes + [Node(tag: "TD", parent: line, extra: "")]
+      k = k + 1
+    i = i + 1
+  return Draft(slabs: [top] + rows + totals, nodes: nodes)
+
+fn row_slabs(rows: List<List<String>>, aligns: List<Align>, widths: List<Int>, pen: Pen, node: Int, kit: Kit) -> List<Slab>
+  var out = []
+  var i = 0
+  while i < len(rows)
+    out = out + [row_slab(at(rows, i), aligns, widths, pen, node + i * (1 + len(widths)), kit)]
+    i = i + 1
+  return out
+
+fn row_slab(texts: List<String>, aligns: List<Align>, widths: List<Int>, pen: Pen, node: Int, kit: Kit) -> Slab
+  var cells = []
+  var x = 0
+  var k = 0
+  while k < len(widths)
+    room = at(widths, k)
+    place = Place(x: x, room: room, top: 300, node: node + 1 + k)
+    cells = cells + [written(at(texts, k), pen with align: at(aligns, k), place, kit)]
+    x = x + room + 1000
+    k = k + 1
+  slab = plain_slab(cells, 0)
+  return slab with height: slab.height + 300, header: 0, rule: ThinRule
+
+// Szerokości kolumn: gdy miejsca jest dość, rosną razem z treścią, a gdy brakuje, najpierw mieszczą się całe słowa.
+fn column_widths(t: Table, room: Int, kit: Kit) -> List<Int> | TableTooWide
+  count = len(t.columns)
+  if room / count < 1500
+    return TableTooWide
+  titles = t.columns.map(c => c.title)
+  wanted = merged([measured(titles, kit.bold, t.size)] + all_measured(t.rows, kit.regular, t.size) + all_measured(t.totals, kit.bold, t.size), count * 2)
+  var natural = 0
+  var k = 0
+  while k < count
+    natural = natural + at(wanted, k)
+    k = k + 1
+  var out = []
+  if natural <= room
+    k = 0
+    while k < count
+      share = at(wanted, k) + (room - natural) * (at(wanted, k) + 1) / (natural + count)
+      out = out + [share]
+      k = k + 1
+    return out
+  // Krótka kolumna, np. z kwotami, nie dzieli tekstu, jeśli da się zwęzić inne.
+  var least = []
+  var words = []
+  k = 0
+  while k < count
+    words = words + [at(wanted, count + k)]
+    if at(wanted, k) <= room / count
+      least = least + [at(wanted, k)]
+    else
+      least = least + [at(wanted, count + k)]
+    k = k + 1
+  if sum(least) > room
+    least = words
+  // Gdy nawet słowa się nie mieszczą, najdłuższe z nich dzielą się między znakami.
+  if sum(least) > room
+    least = least.map(x => min(x, room / count))
+  taken_room = sum(least)
+  k = 0
+  while k < count
+    out = out + [at(least, k) + (room - taken_room) * (at(wanted, k) - at(least, k)) / max(1, natural - taken_room)]
+    k = k + 1
+  return out
+
+fn all_measured(rows: List<List<String>>, ink: Ink, size: Int) -> List<List<Int>>
+  var out = []
+  for row in rows
+    out = out + [measured(row, ink, size)]
+  return out
+
+// Najpierw pełne szerokości komórek, a za nimi szerokości najdłuższych słów.
+fn measured(texts: List<String>, ink: Ink, size: Int) -> List<Int>
+  var full = []
+  var words = []
+  for text in texts
+    codes = code_points(text)
+    full = full + [natural_width(codes, ink) * size / 10 + 1]
+    words = words + [word_width(codes, ink) * size / 10 + 1]
+  return full + words
+
+fn merged(rows: List<List<Int>>, size: Int) -> List<Int>
+  var out = []
+  var k = 0
+  while k < size
+    var most = 0
+    for row in rows
+      most = max(most, at(row, k))
+    out = out + [most]
+    k = k + 1
+  return out
+
+fn paginated(slabs: List<Slab>, body: Int) -> List<List<Piece>>
+  var pages = []
+  var now = []
+  var y = 0
+  var i = 0
+  while i < len(slabs)
+    slab = at(slabs, i)
+    if slab.rule == NewPage
+      if len(now) > 0
+        pages = pages + [now]
+        now = []
+        y = 0
+    else
+      var gap = slab.gap
+      if len(now) == 0
+        gap = 0
+      if len(now) > 0 && y + gap + needed(slabs, i, body) > body
+        pages = pages + [now]
+        now = repeated_header(slabs, slab, body)
+        y = header_height(slabs, slab, body)
+        gap = 0
+      if y + gap + slab.height <= body
+        now = now + [Piece(slab: i, y: y + gap, start: 0, after: -1, stop: slab.height, repeated: false)]
+        y = y + gap + slab.height
+      else
+        // Pas wyższy od reszty strony dzieli się między wierszami.
+        var after = -1
+        var start = 0
+        y = y + gap
+        while after < slab.height
+          var stop = slab.height
+          if slab.height - start > body - y
+            stop = cut_at(slab, after, start, body - y)
+          now = now + [Piece(slab: i, y: y, start: start, after: after, stop: stop, repeated: false)]
+          y = y + stop - start
+          after = stop
+          if stop < slab.height
+            start = next_top(slab, stop)
+            pages = pages + [now]
+            now = repeated_header(slabs, slab, body)
+            y = header_height(slabs, slab, body)
+    i = i + 1
+  if len(now) > 0 || len(pages) == 0
+    pages = pages + [now]
+  return pages
+
+// Nagłówek wyższy niż pół strony się nie powtarza, bo zabrakłoby miejsca na wiersze.
+fn header_height(slabs: List<Slab>, slab: Slab, body: Int) -> Int
+  if slab.header < 0
+    return 0
+  height = at(slabs, slab.header).height
+  if height * 2 > body
+    return 0
+  return height
+
+fn repeated_header(slabs: List<Slab>, slab: Slab, body: Int) -> List<Piece>
+  height = header_height(slabs, slab, body)
+  if height == 0
+    return []
+  return [Piece(slab: slab.header, y: 0, start: 0, after: -1, stop: height, repeated: true)]
+
+// Miejsce, bez którego pas i to, co musi stać razem z nim, zaczyna się na nowej stronie.
+fn needed(slabs: List<Slab>, from: Int, body: Int) -> Int
+  var total = 0
+  var i = from
+  while i < len(slabs)
+    slab = at(slabs, i)
+    if i > from
+      total = total + slab.gap
+    total = total + least_height(slabs, slab, body)
+    if slab.keep && total <= body && slab.rule != NewPage
+      i = i + 1
+    else
+      i = len(slabs)
+  return min(total, body)
+
+fn least_height(slabs: List<Slab>, slab: Slab, body: Int) -> Int
+  lines = len(at(slab.cells + [[]], 0))
+  // Krótki akapit i wiersz tabeli się nie dzielą, chyba że nie mieszczą się na całej stronie.
+  if (slab.solid || lines < 4) && slab.height <= body - header_height(slabs, slab, body)
+    return slab.height
+  // Z dzielonych na dole strony muszą zostać co najmniej dwa wiersze.
+  var least = 0
+  for cell in slab.cells
+    if len(cell) > 0
+      least = max(least, at(cell, min(1, len(cell) - 1)).bottom)
+  if least == 0
+    return slab.height
+  return least
+
+// Numer pierwszego wiersza, który kończy się za `after`. Doły wierszy rosną, więc wystarczy połowić.
+fn first_after(cell: List<Strip>, after: Int) -> Int
+  var low = 0
+  var high = len(cell)
+  while low < high
+    middle = (low + high) / 2
+    if at(cell, middle).bottom > after
+      high = middle
+    else
+      low = middle + 1
+  return low
+
+fn cut_at(slab: Slab, after: Int, start: Int, room: Int) -> Int
+  var stop = after
+  var least = slab.height
+  for cell in slab.cells
+    from = first_after(cell, after)
+    var i = from
+    if i < len(cell)
+      least = min(least, at(cell, i).bottom)
+    while i < len(cell) && at(cell, i).bottom - start <= room
+      i = i + 1
+    var last = i - 1
+    // Ostatni wiersz akapitu nie zostaje sam na następnej stronie.
+    if not slab.solid && i == len(cell) - 1 && last - from >= 2
+      last = last - 1
+    if last >= from
+      stop = max(stop, at(cell, last).bottom)
+  if stop <= after
+    return least
+  return stop
+
+fn next_top(slab: Slab, after: Int) -> Int
+  var top = slab.height
+  for cell in slab.cells
+    i = first_after(cell, after)
+    if i < len(cell)
+      top = min(top, at(cell, i).top)
+  return top
+
+fn sheets(pages: List<List<Piece>>, slabs: List<Slab>, frame: Frame, kit: Kit) -> List<Sheet>
+  var out = []
+  var i = 0
+  while i < len(pages)
+    out = out + [sheet(at(pages, i), slabs, frame, footer_strips(frame, i + 1, len(pages), kit), kit)]
+    i = i + 1
+  return out
+
+fn footer_strips(frame: Frame, number: Int, count: Int, kit: Kit) -> List<Strip>
+  if not frame.page_numbers
+    return frame.footer
+  pen = Pen(bold: false, size: 8, color: "#666666", align: Right, address: "")
+  return frame.footer + written(to_string(number) + " / " + to_string(count), pen, Place(x: 0, room: frame.width, top: 0, node: -1), kit)
+
+fn sheet(pieces: List<Piece>, slabs: List<Slab>, frame: Frame, footer: List<Strip>, kit: Kit) -> Sheet
+  var content = "0.01 0 0 0.01 0 0 cm\n"
+  var owners = []
+  var boxes = []
+  // Font i kolor ustawione na stronie oraz element, do którego należy otwarty fragment; -2 to żaden.
+  var font = ""
+  var color = ""
+  var open = -2
+  for piece in pieces
+    slab = at(slabs, piece.slab)
+    top = frame.page_height - frame.margin - piece.y + piece.start
+    for cell in slab.cells
+      var i = first_after(cell, piece.after)
+      while i < len(cell) && at(cell, i).bottom <= piece.stop
+        strip = at(cell, i)
+        var node = strip.node
+        if piece.repeated
+          node = -1
+        if node != open
+          content = content + opened(open, node, len(owners))
+          if node >= 0
+            owners = owners + [node]
+          open = node
+        x = frame.margin + strip.x
+        y = top - strip.top - strip.base
+        match strip.look
+          Words w =>
+            if w.color != color
+              color = w.color
+              content = content + rgb(color) + " rg\n"
+            wanted = font_name(w.bold) + " " + to_string(w.size * 100) + " Tf"
+            if wanted != font
+              font = wanted
+              content = content + font + "\n"
+            content = content + line(x, y, w.hex)
+            if w.address != "" && node >= 0
+              box = Box(node: node, left: x, bottom: top - strip.bottom, right: x + strip.width, top: top - strip.top, address: w.address)
+              boxes = boxes + [box]
+          Drawing d =>
+            content = content + "q " + turned(at(kit.images, d.image).turn, x, y, strip.width, strip.base) + " cm /I" + to_string(d.image) + " Do Q\n"
+            if node >= 0
+              boxes = boxes + [Box(node: node, left: x, bottom: y, right: x + strip.width, top: y + strip.base, address: "")]
+        i = i + 1
+    if piece.stop == slab.height && slab.rule != NoRule
+      if open != -1
+        content = content + opened(open, -1, 0)
+        open = -1
+      var thick = 50
+      color = "#cccccc"
+      if slab.rule == AccentRule
+        thick = 100
+        color = kit.accent
+      content = content + rgb(color) + " rg\n" + numbers_text([frame.margin, top - slab.height, frame.width, thick]) + " re f\n"
+  if len(footer) > 0
+    if open != -1
+      content = content + opened(open, -1, 0)
+      open = -1
+    for strip in footer
+      match strip.look
+        Words w =>
+          y = frame.margin + line_height(kit.regular, 8) * (footer_lines(frame) - 1 - strip.top / max(1, strip.bottom - strip.top)) + strip.bottom - strip.top - strip.base
+          content = content + rgb(w.color) + " rg\n" + font_name(w.bold) + " " + to_string(w.size * 100) + " Tf\n" + line(frame.margin + strip.x, y, w.hex)
+        _ => content = content + ""
+  return Sheet(content: content + opened(open, -2, 0), owners: owners, boxes: boxes)
+
+fn footer_lines(frame: Frame) -> Int
+  return max(1, len(frame.footer))
+
+// Zamyka otwarty fragment i otwiera następny. Ozdoby to `Artifact`, więc czytnik ekranu je pomija.
+fn opened(before: Int, node: Int, number: Int) -> String
+  var out = ""
+  if before != -2
+    out = "EMC\n"
+  if node == -1
+    return out + "/Artifact BMC\n"
+  if node >= 0
+    return out + "/Span<</MCID " + to_string(number) + ">>BDC\n"
+  return out
+
+fn font_name(bold: Bool) -> String
+  if bold
+    return "/F1"
+  return "/F0"
+
+fn line(x: Int, y: Int, hex: String) -> String
+  if hex == ""
+    return ""
+  return "BT " + to_string(x) + " " + to_string(y) + " Td<" + hex + ">Tj ET\n"
+
+fn numbers_text(items: List<Int>) -> String
+  return join(items.map(n => to_string(n)), " ")
+
+// Macierz, która stawia obraz w prostokącie. Aparat zapisuje zdjęcie obrócone i tylko podaje, jak je obrócić.
+fn turned(turn: Int, x: Int, y: Int, w: Int, h: Int) -> String
+  if turn == 2
+    return numbers_text([0 - w, 0, 0, h, x + w, y])
+  if turn == 3
+    return numbers_text([0 - w, 0, 0, 0 - h, x + w, y + h])
+  if turn == 4
+    return numbers_text([w, 0, 0, 0 - h, x, y + h])
+  if turn == 5
+    return numbers_text([0, 0 - h, 0 - w, 0, x + w, y + h])
+  if turn == 6
+    return numbers_text([0, 0 - h, w, 0, x, y + h])
+  if turn == 7
+    return numbers_text([0, h, w, 0, x, y])
+  if turn == 8
+    return numbers_text([0, h, 0 - w, 0, x + w, y])
+  return numbers_text([w, 0, 0, h, x, y])
+
+// Kolor „#1a56db” jako trzy liczby od 0 do 1.
+fn rgb(color: Color) -> String
+  b = to_bytes(color)
+  return share(b, 1) + " " + share(b, 3) + " " + share(b, 5)
+
+fn share(b: Bytes, i: Int) -> String
+  n = (hex_digit(at(b, i)) * 16 + hex_digit(at(b, i + 1))) * 1000 / 255
+  if n == 1000
+    return "1"
+  return "0." + pad_left(to_string(n), 3, "0")
+
+fn hex_digit(c: Int) -> Int
+  if c >= 97
+    return c - 87
+  return c - 48
